@@ -4,7 +4,9 @@ import {CoinError, erc20Tokens, EthClient} from 'adamant-api/coins/eth';
 // node --experimental-strip-types examples/eth/index.mts <address>
 const [address = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045'] =
   process.argv.slice(2);
-const client = new EthClient();
+const client = new EthClient({
+  nodes: ['https://ethnode3.adamant.im', 'https://ethnode2.bbry.org'],
+});
 const token = erc20Tokens.USDT;
 
 const main = async () => {

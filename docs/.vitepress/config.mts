@@ -81,6 +81,7 @@ export default defineConfig({
             {text: 'Coin Clients', link: '/guide/coin-clients'},
             {text: 'Bitcoin Client', link: '/guide/bitcoin-client'},
             {text: 'Ethereum Client', link: '/guide/ethereum-client'},
+            {text: 'Nodes and Indexers for Coins', link: '/guide/coin-endpoints'},
             {text: 'Wallet Metadata', link: '/guide/wallet-metadata'},
           ],
         },

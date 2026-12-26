@@ -3,7 +3,18 @@ import {BtcClient, CoinError} from 'adamant-api/coins/btc';
 // Read-only: prints the balance and the last transfers of an address.
 // node --experimental-strip-types examples/btc/index.mts <address>
 const [address = '1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2'] = process.argv.slice(2);
-const client = new BtcClient();
+const client = new BtcClient({
+  nodes: [
+    'https://btcnode3.adamant.im/bitcoind',
+    'https://btcnode3.bbry.org/bitcoind',
+  ],
+  indexers: [
+    'https://btcnode3.adamant.im',
+    'https://btcnode3.bbry.org',
+    // The ones above refuse an address with a long history.
+    'https://blockstream.info/api',
+  ],
+});
 
 const main = async () => {
   const {confirmed, pending} = await client.getBalance(address, {

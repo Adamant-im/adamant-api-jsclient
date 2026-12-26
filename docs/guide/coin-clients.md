@@ -6,6 +6,7 @@ This page covers what both have in common. See also:
 
 - [Bitcoin Client](./bitcoin-client)
 - [Ethereum Client](./ethereum-client), ERC-20 tokens included
+- [Nodes and Indexers for Coins](./coin-endpoints), a list of suggested ones
 
 All amounts are `bigint` in the smallest unit: satoshi, wei, or the unit of a
 token. There are no floating point amounts.
@@ -29,18 +30,16 @@ Bitcoin nodes find a confirmed transaction by its id only when they have an inde
 (`txindex`). When none of the nodes has one, an indexer names the block, and a
 node reads the transaction from it.
 
-The default lists start with the endpoints from
-[`adamant-wallets`](./wallet-metadata). Public endpoints that need no key follow
-as a fallback. See `btcEndpoints` and `ethEndpoints`.
-
-To use your own endpoints, pass a list. It replaces the default one:
+The library has no list of its own. Pass the nodes and indexers to use, for
+example some of the [suggested ones](./coin-endpoints):
 
 ```ts
-import {BtcClient, btcEndpoints} from 'adamant-api/coins/btc';
+import {BtcClient} from 'adamant-api/coins/btc';
 import {EthClient} from 'adamant-api/coins/eth';
 
 const btcClient = new BtcClient({
-  nodes: ['http://user:password@localhost:8332', ...btcEndpoints.nodes],
+  nodes: ['http://user:password@localhost:8332', 'https://btc-node.example'],
+  indexers: ['https://btc-indexer.example/api'],
   timeout: 5000,
 });
 
@@ -49,12 +48,17 @@ const ethClient = new EthClient({
 });
 ```
 
+Both lists are optional. A method that needs a missing one rejects with
+`NOT_CONFIGURED`. [Signing offline](#sign-offline) needs none of them.
+
 The order is the order of preference. The client:
 
 - compares the heights of the endpoints once a minute and does not use one that
   is behind the others, follows another chain, or serves another network;
 - moves on to the next endpoint after a timeout, HTTP 429, a wrong answer, or an
   error;
+- waits up to 10 seconds and repeats the request after HTTP 429 when there is no
+  other endpoint;
 - shows only the host of an endpoint in errors and logs, because the rest of the
   URL may hold an access key.
 
@@ -84,6 +88,7 @@ try {
 | `code`                  | Meaning                                                      |
 | ----------------------- | ------------------------------------------------------------ |
 | `INVALID_PARAMETER`     | An argument is wrong                                         |
+| `NOT_CONFIGURED`        | The client has no nodes or indexers for this method          |
 | `INSUFFICIENT_FUNDS`    | The coins do not cover the amount and the fee                |
 | `DUST`                  | The amount is too small for the network to relay it          |
 | `FEE_LIMIT_EXCEEDED`    | The fee is above `maxFee`                                    |
@@ -123,6 +128,41 @@ coins were spent by another one.
 `raw` is a signed transfer: whoever has it can send it. The passphrase and the
 private key give access to all coins. Never log them.
 :::
+
+## Sign offline
+
+Keys, addresses, and signatures need no network. `signTransfer` signs with data
+that you pass, asks no node, and sends nothing. It is not `async`. The machine with
+the passphrase can stay offline, while another one reads the data and broadcasts:
+
+```ts
+// Online, without the passphrase.
+const btcClient = new BtcClient({nodes, indexers});
+const coins = await btcClient.getCoins(address);
+const feeRate = await btcClient.getFeeRate();
+
+// Offline.
+const {txid, raw} = new BtcClient().signTransfer({
+  passphrase,
+  to,
+  amount,
+  coins,
+  feeRate,
+  maxFee,
+});
+
+// Online.
+await btcClient.broadcast(raw);
+```
+
+For ETH and tokens the data is `nonce` and `fee`, see
+[Ethereum Client](./ethereum-client#sign-offline). `JSON.stringify` does not
+support `bigint`: turn amounts and fees into strings to move them between
+machines. `signTransfer` of `BtcClient` does not read `amount` of a coin, because
+`rawTransaction` proves it.
+
+ADM transfers and messages can be signed offline as well, see
+[Forming and Signing Transactions](./transactions#sign-offline-broadcast-later).
 
 ## Confirmations
 

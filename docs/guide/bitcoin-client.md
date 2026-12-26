@@ -3,9 +3,11 @@
 ```ts
 import {btc, BtcClient} from 'adamant-api/coins/btc';
 
-const client = new BtcClient();
+const client = new BtcClient({nodes, indexers});
 const {address} = btc.keys(passphrase);
 ```
+
+See [Nodes and Indexers for Coins](./coin-endpoints) for `nodes` and `indexers`.
 
 Read [Coin Clients](./coin-clients) first: endpoints, errors, and how to send a
 transfer without paying twice.
@@ -32,6 +34,14 @@ await client.getTransaction(txid);
   `getBalance` or `getTransaction`, which read from a node.
 - `getTransaction` returns `null` when no node knows the transaction. `address` of
   an output is `null` when the script has none, such as `OP_RETURN`.
+
+### Why a balance needs an indexer
+
+A passphrase gives one Bitcoin address, but the address has no balance in a block.
+Every payment to it creates a separate **coin** (UTXO), the balance is their sum,
+and a transfer names each coin that it spends. A Bitcoin node knows a coin by the
+transaction that created it, and has no list of the coins of an address. The
+indexer only gives this list. Everything else about a coin comes from a node.
 
 ## Fee rate
 
@@ -70,6 +80,29 @@ await client.broadcast(raw);
 The client checks the amount of every coin against the transaction that created
 it. A wrong answer of an endpoint can't raise the fee.
 
+## Sign offline
+
+`signTransfer` signs without a node or an indexer, and `new BtcClient()` is enough
+for it. Get the coins and the fee rate from a client with nodes:
+
+```ts
+const coins = await client.getCoins(address, {confirmations: 1});
+// [{txid, vout, amount, confirmations, rawTransaction}, …]
+const feeRate = await client.getFeeRate();
+
+const {txid, raw, amount, fee} = new BtcClient().signTransfer({
+  passphrase, // or privateKey
+  to: 'bc1q…',
+  amount: 50_000n, // or 'max' for all `coins`
+  coins,
+  feeRate,
+  maxFee: 10_000n,
+});
+```
+
+It chooses among `coins` and checks everything as `prepareTransfer` does. If a coin
+was spent in the meantime, `broadcast` rejects with `REJECTED` and nothing is paid.
+
 ## Test networks
 
 ```ts
@@ -80,7 +113,6 @@ const client = new BtcClient({
 });
 ```
 
-There are no default endpoints for test networks. `btc.keys()` always returns the
-address on the main network.
+`btc.keys()` always returns the address on the main network.
 
 For all options and types, see the [API Reference](/api/coins/btc/).

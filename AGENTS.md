@@ -20,6 +20,7 @@ If tradeoffs are required, preserve secret safety, signing correctness, and netw
 - Evolve this repository toward a unified, modular JavaScript SDK for the ADAMANT blockchain and ADM-derived external cryptocurrency wallets
 - Keep the external coin scope focused on authoritative metadata from `adamant-wallets`, deterministic key and address derivation, and address validation. BTC and ETH, ERC-20 tokens included, also have clients for balances, transfers, signing, and broadcasting; the same for other coins requires separate explicit tasks
 - Coin clients ask blockchain nodes first. Indexers are only for what a node has no index for, and never for broadcasting
+- The library has no built-in list of coin nodes or indexers. The application passes them, and `docs/guide/coin-endpoints.md` suggests some. Offline work, such as `signTransfer`, must not need any
 - Keep coin-specific dependencies inside `adamant-api` for now, but isolate coin implementations behind subpath exports and do not import them from the root entry point so ADM-only consumers do not load or bundle Bitcoin, Ethereum, or other coin code
 - Preserve the existing root API while introducing stable module boundaries and subpath exports; splitting coin implementations into separately installed packages is not part of the current architecture task
 - Leave room for future agent-oriented workflows and a signer abstraction without implementing or exposing those APIs prematurely; current architectural changes should avoid choices that would require breaking the SDK to add them later
