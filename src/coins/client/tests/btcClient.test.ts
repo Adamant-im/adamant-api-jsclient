@@ -587,6 +587,35 @@ describe('getTransaction', () => {
     ).rejects.toThrow('No BTC indexer is configured');
   });
 
+  test('an index that misses the newest block does not prove anything', async () => {
+    // The first node has no index. The second one has, but is a block behind.
+    const behind = await startRpcServer({
+      ...nodeMethods,
+      getblockchaininfo: () => ({chain: 'main', blocks: TIP - 1}),
+      getrawtransaction: (_, __, blockHash) => {
+        if (blockHash) {
+          return confirmedTransaction;
+        }
+        throw notFound;
+      },
+    });
+    const nodes = [await startRpcServer(nodeMethods), behind];
+    const client = await createClient({nodes});
+
+    expect(await client.getTransaction(previous.txid)).toMatchObject({
+      status: 'confirmed',
+    });
+    expect(await client.getTransaction('ab'.repeat(32))).toBeNull();
+
+    const late = await createClient({
+      nodes,
+      indexer: {'/blocks/tip/height': String(TIP - 1)},
+    });
+    await expect(late.getTransaction('ab'.repeat(32))).rejects.toThrow(
+      'the index misses the newest block',
+    );
+  });
+
   test.each<[string, RpcMethods]>([
     [
       'another transaction',
@@ -844,6 +873,17 @@ describe('broadcast', () => {
     await expect(client.broadcast(raw)).rejects.toMatchObject({
       code: 'UNAVAILABLE',
       failures: [{host: new URL(closed).host, reason: 'ECONNREFUSED'}],
+    });
+  });
+
+  test('a refusal is not final while the index is behind', async () => {
+    const client = await createClient({
+      node: {sendrawtransaction: refuse(-25, 'missing inputs')},
+      indexer: {'/blocks/tip/height': String(TIP - 1)},
+    });
+
+    await expect(client.broadcast(raw)).rejects.toMatchObject({
+      code: 'UNAVAILABLE',
     });
   });
 

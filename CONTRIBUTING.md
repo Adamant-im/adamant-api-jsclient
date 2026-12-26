@@ -82,11 +82,11 @@ Reviewed dev-only override exception: `'vitepress>vite': 6.4.6` is scoped strict
 
 ## Wallet metadata
 
-`src/metadata/wallets.json` is generated from the pinned [`adamant-wallets`](https://github.com/Adamant-im/adamant-wallets) revision in `scripts/sync-wallet-metadata.mjs`.
+`src/metadata/wallets.json` and `src/metadata/erc20Tokens.json` are generated from the pinned [`adamant-wallets`](https://github.com/Adamant-im/adamant-wallets) revision in `scripts/sync-wallet-metadata.mjs`.
 
 To update it:
 
-1. Review the intended upstream revision and change the pinned commit in the script.
+1. Review the intended upstream revision and change the pinned commit in the script. Add new directories of `assets/blockchains/ethereum` to `tokenDirectories`.
 2. Run `pnpm metadata:sync`.
 3. Review the generated diff and confirm it is limited to intended metadata.
 4. Run `pnpm metadata:check`, `pnpm build`, `pnpm test`, and `pnpm lint`.

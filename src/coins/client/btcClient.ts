@@ -290,7 +290,7 @@ export class BtcClient {
   /**
    * A transaction by its id, or `null` when no node knows it.
    *
-   * All of it comes from a node. When none of the nodes has an index of
+   * All of it comes from a node. When none of the nodes has a complete index of
    * transactions, an indexer tells which block to look in.
    */
   async getTransaction(txid: string): Promise<BtcTransaction | null> {
@@ -302,18 +302,37 @@ export class BtcClient {
     }
 
     const id = txid.toLowerCase();
-    let isIndexed = false;
-    let transaction = await this.#nodes.find(async endpoint => {
-      const result = await findTransaction(endpoint, id);
-      isIndexed ||= result === null;
+    /** Blocks that an index of transactions covers without this one. */
+    let searchedHeight = -1;
+    const [height, found] = await Promise.all([
+      this.getHeight(),
+      this.#nodes.find(async endpoint => {
+        const result = await findTransaction(endpoint, id);
 
-      return result === 'not-indexed' ? null : result;
-    });
+        if (result === null) {
+          searchedHeight = Math.max(
+            searchedHeight,
+            await getNodeHeight(endpoint, this.#chain),
+          );
+        }
 
-    if (!transaction && !isIndexed) {
-      const blockHash = await this.#indexers.find(endpoint =>
-        findBlockHash(endpoint, id),
-      );
+        return result === 'not-indexed' ? null : result;
+      }),
+    ]);
+    let transaction = found;
+
+    // An index that misses the newest blocks does not prove that a transaction
+    // is unknown. `broadcast` would report a paid transfer as refused.
+    if (!transaction && searchedHeight < height) {
+      const blockHash = await this.#indexers.find(async endpoint => {
+        const hash = await findBlockHash(endpoint, id);
+
+        if (!hash && (await getIndexerHeight(endpoint)) < height) {
+          throw invalidResponse('the index misses the newest block');
+        }
+
+        return hash;
+      });
 
       if (blockHash) {
         transaction = await this.#nodes.run(endpoint =>
