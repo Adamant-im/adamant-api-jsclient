@@ -4,7 +4,7 @@ describe('wallet metadata', () => {
   test('is pinned to a reproducible adamant-wallets revision', () => {
     expect(walletMetadataSource).toEqual({
       repository: 'Adamant-im/adamant-wallets',
-      revision: '54a820b6dc5e0ec77c3a6fbac91d2f7809a2f5b7',
+      revision: '31697402370fffba9a8c6f40fa18f75303eafa32',
     });
   });
 

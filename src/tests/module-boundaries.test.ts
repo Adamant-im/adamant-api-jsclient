@@ -44,20 +44,25 @@ describe('package module boundaries', () => {
     expect(errorCode).toBe('ERR_PACKAGE_PATH_NOT_EXPORTED');
   });
 
-  test.each(['btc', 'eth', 'dash', 'doge'])(
-    'loads the %s helper through its package subpath',
-    symbol => {
+  test.each([
+    ['btc', 'BtcClient,CoinError,btc,btcEndpoints'],
+    ['eth', 'CoinError,EthClient,erc20Tokens,eth,ethEndpoints'],
+    ['dash', 'dash'],
+    ['doge', 'doge'],
+  ])(
+    'loads the %s module through its package subpath',
+    (symbol, expectedExports) => {
       const projectRoot = path.resolve(__dirname, '../..');
       const exports = execFileSync(
         process.execPath,
         [
           '-e',
-          `console.log(Object.keys(require('adamant-api/coins/${symbol}')).join(','))`,
+          `console.log(Object.keys(require('adamant-api/coins/${symbol}')).sort().join(','))`,
         ],
         {cwd: projectRoot, encoding: 'utf8'},
       ).trim();
 
-      expect(exports).toBe(symbol);
+      expect(exports).toBe(expectedExports);
     },
   );
 });
