@@ -1,4 +1,44 @@
+import * as bitcoin from 'bitcoinjs-lib';
+
+import {hasOwnProperty} from '../../helpers/utils';
 import {btc} from '../btcWallet';
+import {broadcastTo} from './broadcast';
+import {
+  findBlockHash,
+  getIndexerHeight,
+  type IndexedCoin,
+  listCoins,
+  listTransactions,
+} from './btcIndexer';
+import {
+  estimateFeeRate,
+  findTransaction,
+  getNodeHeight,
+  getRawTransaction,
+  getUnspentOutputs,
+  readTransaction,
+} from './btcNode';
+import {
+  addressToScript,
+  createSigner,
+  getTransactionId,
+  parsePreviousTransaction,
+  planTransfer,
+  scriptToAddress,
+  signTransfer,
+  type Utxo,
+} from './btcTransaction';
+import {type Endpoint, EndpointPool} from './endpoints';
+import {CoinError} from './errors';
+import {callRpc} from './jsonRpc';
+import {
+  checkAmount,
+  checkCount,
+  checkMaxFee,
+  readPrivateKey,
+} from './parameters';
+import {invalidResponse, mapInTurn} from './response';
+import {toTransfer, toTransferList} from './transfers';
 import type {
   CoinBalance,
   CoinClientOptions,
@@ -6,12 +46,19 @@ import type {
   TransferSecret,
 } from './types';
 
+/** Public Bitcoin nodes that answer without a key. */
+const PUBLIC_NODES = [
+  'https://public-btc.nownodes.io',
+  'https://bitcoin-rpc.publicnode.com',
+  'https://api.zan.top/btc-mainnet',
+];
+
 /** Public Esplora APIs that answer without a key. */
 const PUBLIC_INDEXERS = [
   'https://blockstream.info/api',
   'https://mempool.space/api',
-  'https://mempool.emzy.de/api',
   'https://btcscan.org/api',
+  'https://mempool.bitaroo.net/api',
 ];
 
 /**
@@ -19,28 +66,49 @@ const PUBLIC_INDEXERS = [
  * `adamant-wallets`, then public ones as a fallback.
  */
 export const btcEndpoints: {
-  readonly indexers: readonly string[];
   readonly nodes: readonly string[];
+  readonly indexers: readonly string[];
 } = {
+  nodes: [...btc.metadata.nodes, ...PUBLIC_NODES],
   indexers: [...btc.metadata.indexers, ...PUBLIC_INDEXERS],
-  nodes: btc.metadata.nodes,
 };
 
 export type BtcNetwork = 'mainnet' | 'testnet' | 'regtest';
 
+const NETWORKS: Record<
+  BtcNetwork,
+  {parameters: bitcoin.Network; chain: string}
+> = {
+  mainnet: {parameters: bitcoin.networks.bitcoin, chain: 'main'},
+  testnet: {parameters: bitcoin.networks.testnet, chain: 'test'},
+  regtest: {parameters: bitcoin.networks.regtest, chain: 'regtest'},
+};
+
+/** Blocks that an endpoint may be behind the others. */
+const MAX_LAG = 2;
+const DEFAULT_TARGET_BLOCKS = 3;
+const DEFAULT_TRANSFER_LIMIT = 1000;
+/** Every node relays it. Lower rates only reach a part of the network. */
+const MIN_FEE_RATE = 1;
+/** A higher rate is a mistake or a broken endpoint. */
+const MAX_FEE_RATE = 5000;
+
+const RE_TXID = /^[0-9a-f]{64}$/i;
+
 export interface BtcClientOptions extends CoinClientOptions {
   /**
-   * Esplora API base URLs in order of preference, such as
-   * `https://blockstream.info/api`. The list replaces the default one,
-   * `btcEndpoints.indexers`.
-   */
-  indexers?: readonly string[];
-  /**
-   * bitcoind JSON-RPC URLs in order of preference. They back up the indexers for
-   * the height, fee rates and broadcasting. The list replaces the default one,
-   * `btcEndpoints.nodes`. Pass `[]` to use indexers only.
+   * Bitcoin Core JSON-RPC URLs in order of preference. Everything that a node
+   * can answer comes from them: the height, fee rates, coins, transactions and
+   * broadcasting. The list replaces the default one, `btcEndpoints.nodes`.
    */
   nodes?: readonly string[];
+  /**
+   * Esplora API base URLs in order of preference, such as
+   * `https://blockstream.info/api`. They only fill the gaps of the nodes: which
+   * coins and transactions an address has, and which block holds a transaction.
+   * The list replaces the default one, `btcEndpoints.indexers`.
+   */
+  indexers?: readonly string[];
   /**
    * Default: `mainnet`. The other networks are for tests and have no default
    * endpoints. `btc.keys()` always returns the mainnet address.
@@ -98,18 +166,52 @@ export interface PreparedBtcTransfer {
 /**
  * Bitcoin client: balance, transfers, fee rates, signing and broadcasting.
  *
+ * It asks Bitcoin nodes first. Indexers only tell what to ask for: a node has
+ * no list of the coins and transactions of an address.
+ *
  * All amounts are `bigint` in satoshi. Every method rejects with a `CoinError`
  * when no endpoint gives a usable answer: a failed request is never an empty
  * balance or an empty list.
  */
 export class BtcClient {
+  readonly #network: bitcoin.Network;
+  readonly #nodes: EndpointPool;
+  readonly #indexers: EndpointPool;
+  /** Name of the network in the answers of Bitcoin Core. */
+  readonly #chain: string;
+
   constructor(options: BtcClientOptions = {}) {
-    void options;
+    const {network = 'mainnet', nodes, indexers, ...common} = options;
+
+    if (!hasOwnProperty(NETWORKS, network)) {
+      throw new CoinError('INVALID_PARAMETER', 'Unknown Bitcoin network');
+    }
+
+    const {parameters, chain} = NETWORKS[network];
+    const defaults =
+      network === 'mainnet' ? btcEndpoints : {nodes: [], indexers: []};
+
+    this.#network = parameters;
+    this.#chain = chain;
+    this.#nodes = new EndpointPool({
+      ...common,
+      label: 'BTC node',
+      urls: nodes ?? defaults.nodes,
+      maxLag: MAX_LAG,
+      getHeight: (endpoint, timeout) => getNodeHeight(endpoint, chain, timeout),
+    });
+    this.#indexers = new EndpointPool({
+      ...common,
+      label: 'BTC indexer',
+      urls: indexers ?? defaults.indexers,
+      maxLag: MAX_LAG,
+      getHeight: getIndexerHeight,
+    });
   }
 
   /** Height of the newest block. */
   async getHeight(): Promise<number> {
-    throw new Error('Not implemented');
+    return this.#nodes.run(endpoint => getNodeHeight(endpoint, this.#chain));
   }
 
   /**
@@ -117,19 +219,33 @@ export class BtcClient {
    * `confirmed`, the others `pending`. Coins that a pending transaction already
    * spends are in neither of them.
    *
+   * An indexer lists the coins. The amount and the confirmations of each one
+   * come from a node, and a coin that the node does not know does not count.
+   *
    * @param options.confirmations Default: `1`.
    */
   async getBalance(
     address: string,
     options: {confirmations?: number} = {},
   ): Promise<CoinBalance> {
-    void [address, options];
-    throw new Error('Not implemented');
+    const {confirmations = 1} = options;
+    checkCount('confirmations', confirmations, 0);
+
+    const coins = await this.#getCoins(address);
+    const sumWhere = (isConfirmed: boolean) =>
+      coins
+        .filter(coin => coin.confirmations >= confirmations === isConfirmed)
+        .reduce((total, {value}) => total + value, 0n);
+
+    return {confirmed: sumWhere(true), pending: sumWhere(false)};
   }
 
   /**
    * Incoming and outgoing transfers of an address, newest first, pending ones
    * included. The history is complete unless `truncated` is `true`.
+   *
+   * The list comes from an indexer. `getBalance` and `getTransaction` tell what
+   * the nodes say.
    *
    * @param options.limit Highest number of transfers. Default: `1000`.
    */
@@ -137,14 +253,90 @@ export class BtcClient {
     address: string,
     options: {limit?: number} = {},
   ): Promise<TransferList> {
-    void [address, options];
-    throw new Error('Not implemented');
+    const {limit = DEFAULT_TRANSFER_LIMIT} = options;
+    checkCount('limit', limit, 1);
+    const script = this.#toScript(address);
+
+    const height = await this.getHeight();
+    const {transactions, total} = await this.#askIndexers(height, endpoint =>
+      listTransactions(endpoint, address, limit),
+    );
+    const transfers = transactions
+      .slice(0, limit)
+      .map(({txid, blockHeight, blockTime, inputs, outputs, fee}) => {
+        const sumOwn = (parts: typeof inputs) =>
+          parts
+            .filter(part => part.script === script)
+            .reduce((sum, {amount}) => sum + amount, 0n);
+        const isSender = inputs.every(input => input.script === script);
+
+        return toTransfer({
+          txid,
+          status: blockHeight === null ? 'pending' : 'confirmed',
+          // The block may be newer than the height that was read before it.
+          confirmations:
+            blockHeight === null ? 0 : Math.max(height - blockHeight, 0) + 1,
+          blockHeight,
+          blockTime,
+          received: sumOwn(outputs),
+          // The fee is not a part of the amount.
+          sent: sumOwn(inputs) - (inputs.length && isSender ? fee : 0n),
+        });
+      });
+
+    return toTransferList(transfers, transfers.length < total);
   }
 
-  /** A transaction by its id, or `null` when no endpoint knows it. */
+  /**
+   * A transaction by its id, or `null` when no node knows it.
+   *
+   * All of it comes from a node. When none of the nodes has an index of
+   * transactions, an indexer tells which block to look in.
+   */
   async getTransaction(txid: string): Promise<BtcTransaction | null> {
-    void txid;
-    throw new Error('Not implemented');
+    if (typeof txid !== 'string' || !RE_TXID.test(txid)) {
+      throw new CoinError(
+        'INVALID_PARAMETER',
+        '`txid` has to be 64 hex characters',
+      );
+    }
+
+    const id = txid.toLowerCase();
+    let isIndexed = false;
+    let transaction = await this.#nodes.find(async endpoint => {
+      const result = await findTransaction(endpoint, id);
+      isIndexed ||= result === null;
+
+      return result === 'not-indexed' ? null : result;
+    });
+
+    if (!transaction && !isIndexed) {
+      const blockHash = await this.#indexers.find(endpoint =>
+        findBlockHash(endpoint, id),
+      );
+
+      if (blockHash) {
+        transaction = await this.#nodes.run(endpoint =>
+          readTransaction(endpoint, id, blockHash),
+        );
+      }
+    }
+
+    if (!transaction) {
+      return null;
+    }
+
+    const toPart = ({script, amount}: (typeof transaction.inputs)[number]) => ({
+      address: scriptToAddress(Buffer.from(script, 'hex'), this.#network),
+      amount,
+    });
+
+    return {
+      txid: id,
+      ...transaction,
+      inputs: transaction.inputs.map(toPart),
+      outputs: transaction.outputs.map(toPart),
+    };
   }
 
   /**
@@ -154,8 +346,18 @@ export class BtcClient {
    * @param options.targetBlocks Default: `3`.
    */
   async getFeeRate(options: {targetBlocks?: number} = {}): Promise<number> {
-    void options;
-    throw new Error('Not implemented');
+    const {targetBlocks = DEFAULT_TARGET_BLOCKS} = options;
+    checkCount('targetBlocks', targetBlocks, 1);
+
+    return this.#nodes.run(async endpoint => {
+      const rate = await estimateFeeRate(endpoint, targetBlocks);
+
+      if (rate === undefined || !(rate > 0 && rate < MAX_FEE_RATE)) {
+        throw invalidResponse('fee rate');
+      }
+
+      return Math.max(rate, MIN_FEE_RATE);
+    });
   }
 
   /**
@@ -166,16 +368,135 @@ export class BtcClient {
   async prepareTransfer(
     options: BtcTransferOptions,
   ): Promise<PreparedBtcTransfer> {
-    void options;
-    throw new Error('Not implemented');
+    const {to, amount, maxFee, confirmations = 1} = options;
+    const privateKey = readPrivateKey(
+      options,
+      passphrase => btc.keys(passphrase).privateKey,
+    );
+    const network = this.#network;
+    const signer = createSigner(privateKey, network);
+    const recipientScript = addressToScript(to, network);
+
+    if (amount !== 'max') {
+      checkAmount(amount);
+    }
+    checkMaxFee(maxFee);
+    checkCount('confirmations', confirmations, 0);
+    if (
+      options.feeRate !== undefined &&
+      !(options.feeRate > 0 && options.feeRate < MAX_FEE_RATE)
+    ) {
+      throw new CoinError(
+        'INVALID_PARAMETER',
+        `\`feeRate\` has to be above 0 and below ${MAX_FEE_RATE}`,
+      );
+    }
+
+    const feeRate = options.feeRate ?? (await this.getFeeRate());
+    const coins = await this.#getCoins(signer.address);
+    const plan = planTransfer({
+      utxos: coins.filter(coin => coin.confirmations >= confirmations),
+      amount,
+      feeRate,
+      recipientScript,
+      changeScript: signer.script,
+    });
+
+    if (maxFee !== undefined && plan.fee > maxFee) {
+      throw new CoinError(
+        'FEE_LIMIT_EXCEEDED',
+        `The fee of ${plan.fee} satoshi is above the limit of ${maxFee} satoshi`,
+      );
+    }
+
+    const previous = await this.#getPreviousTransactions(
+      plan.inputs,
+      signer.script,
+    );
+    const signed = signTransfer({
+      plan,
+      previous,
+      signer,
+      recipientScript,
+      network,
+    });
+
+    return {...signed, amount: plan.amount, fee: plan.fee};
   }
 
   /**
-   * Sends a signed transaction and returns its id. A transaction that the
-   * network already knows is a success, so a repeated call is safe.
+   * Sends a signed transaction to a node and returns its id. A transaction that
+   * the network already knows is a success, so a repeated call is safe.
    */
   async broadcast(raw: string): Promise<string> {
-    void raw;
-    throw new Error('Not implemented');
+    const txid = getTransactionId(raw);
+
+    return broadcastTo({
+      txid,
+      pool: this.#nodes,
+      send: endpoint => callRpc(endpoint, 'sendrawtransaction', [raw]),
+      isKnown: async () => (await this.getTransaction(txid)) !== null,
+    });
+  }
+
+  #toScript(address: string) {
+    return Buffer.from(addressToScript(address, this.#network)).toString('hex');
+  }
+
+  /** Asks an indexer that sees the same chain as the nodes. */
+  async #askIndexers<T>(
+    height: number,
+    operation: (endpoint: Endpoint) => Promise<T>,
+  ): Promise<T> {
+    return this.#indexers.run(async endpoint => {
+      const indexerHeight = await getIndexerHeight(endpoint);
+
+      if (Math.abs(height - indexerHeight) > MAX_LAG) {
+        throw invalidResponse(
+          `height ${indexerHeight}, but the nodes are at ${height}`,
+        );
+      }
+
+      return operation(endpoint);
+    });
+  }
+
+  /** The coins that an indexer lists and a node confirms. */
+  async #getCoins(address: string) {
+    const script = this.#toScript(address);
+    const listed = await this.#askIndexers(await this.getHeight(), endpoint =>
+      listCoins(endpoint, address),
+    );
+    const coins = await this.#nodes.run(endpoint =>
+      getUnspentOutputs(endpoint, listed),
+    );
+
+    return coins
+      .filter(coin => coin.script === script)
+      .map(({amount, ...coin}) => ({...coin, value: amount}));
+  }
+
+  /** Complete transactions that created the inputs, checked by their ids. */
+  async #getPreviousTransactions(
+    inputs: readonly (Utxo & IndexedCoin)[],
+    script: Uint8Array,
+  ) {
+    return this.#nodes.run(async endpoint => {
+      const requests = new Map<string, Promise<string>>();
+
+      return mapInTurn(inputs, async input => {
+        const {txid, blockHash} = input;
+        const request =
+          requests.get(txid) ?? getRawTransaction(endpoint, txid, blockHash);
+        requests.set(txid, request);
+        const previous = parsePreviousTransaction(await request, input, script);
+
+        if (!previous) {
+          throw invalidResponse('an unspent coin differs from its transaction');
+        }
+
+        return previous;
+      });
+    });
   }
 }

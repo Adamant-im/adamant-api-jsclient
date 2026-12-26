@@ -7,7 +7,8 @@
  * - `FEE_LIMIT_EXCEEDED`: the fee is above `maxFee`. Nothing was signed.
  * - `TRANSACTION_TOO_LARGE`: the transfer needs too many inputs for one
  *   transaction.
- * - `REVERTED`: the token contract refuses the transfer. Nothing was signed.
+ * - `REVERTED`: the token contract or the recipient refuses the transfer. Nothing
+ *   was signed.
  * - `REJECTED`: every endpoint that received the transaction refused it, and
  *   none of them knows it.
  * - `UNAVAILABLE`: no endpoint gave a usable answer. After `broadcast` the
