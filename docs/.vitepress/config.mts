@@ -78,6 +78,9 @@ export default defineConfig({
           text: 'Wallets',
           items: [
             {text: 'External Coin Wallets', link: '/guide/external-coins'},
+            {text: 'Coin Clients', link: '/guide/coin-clients'},
+            {text: 'Bitcoin Client', link: '/guide/bitcoin-client'},
+            {text: 'Ethereum Client', link: '/guide/ethereum-client'},
             {text: 'Wallet Metadata', link: '/guide/wallet-metadata'},
           ],
         },

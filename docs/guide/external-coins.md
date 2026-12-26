@@ -7,9 +7,10 @@ account's ADM key pair. The library provides per-coin modules through dedicated
 subpath imports.
 
 ::: info SCOPE
-The external coin scope is intentionally limited to metadata, deterministic
-key/address derivation, and address validation. Balance lookup, history, fees,
-external-chain signing, and broadcasting are **not** part of this SDK surface.
+All coins have metadata, deterministic key/address derivation, and address
+validation. Bitcoin and Ethereum, ERC-20 tokens included, also have
+[clients](./coin-clients) for balances, transfers, fees, signing, and
+broadcasting. DASH and DOGE have none.
 :::
 
 Supported coins: **Bitcoin (BTC)**, **Ethereum (ETH)**, **Dash (DASH)**, and
@@ -52,6 +53,8 @@ import {eth} from 'adamant-api/coins/eth';
 const {address} = eth.keys(process.env.PASSPHRASE);
 console.log(`Your eth address: ${address}`);
 ```
+
+For balances and transfers, see the [Ethereum Client](./ethereum-client).
 
 ## Bitcoin
 
@@ -103,6 +106,11 @@ if (btc.isValidAddress('13rK42XbSJV9BdvKQvDJeH3n45zNBbXsUV')) {
   console.log('This address is valid.');
 }
 ```
+
+It checks the form of the address, not its checksum. `BtcClient` checks both
+before it signs a transfer.
+
+For balances and transfers, see the [Bitcoin Client](./bitcoin-client).
 
 ## Dash
 

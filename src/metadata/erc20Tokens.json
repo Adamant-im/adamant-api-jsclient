@@ -1,0 +1,176 @@
+{
+  "source": {
+    "repository": "Adamant-im/adamant-wallets",
+    "revision": "31697402370fffba9a8c6f40fa18f75303eafa32"
+  },
+  "tokens": {
+    "BNB": {
+      "name": "Binance Coin",
+      "symbol": "BNB",
+      "contract": "0xB8c77482e45F1F44dE1745F52C74426C631bDD52",
+      "decimals": 18
+    },
+    "BUSD": {
+      "name": "Binance USD",
+      "symbol": "BUSD",
+      "contract": "0x4fabb145d64652a948d72533023f6e7a623c7c53",
+      "decimals": 18
+    },
+    "BZZ": {
+      "name": "Swarm",
+      "symbol": "BZZ",
+      "contract": "0x19062190B1925b5b6689D7073fDfC8c2976EF8Cb",
+      "decimals": 16
+    },
+    "DAI": {
+      "name": "Dai",
+      "symbol": "DAI",
+      "contract": "0x6b175474e89094c44da98b954eedeac495271d0f",
+      "decimals": 18
+    },
+    "ENS": {
+      "name": "Ethereum Name Service",
+      "symbol": "ENS",
+      "contract": "0xC18360217D8F7Ab5e7c516566761Ea12Ce7F9D72",
+      "decimals": 18
+    },
+    "FLOKI": {
+      "name": "Floki",
+      "symbol": "FLOKI",
+      "contract": "0xcf0c122c6b73ff809c693db761e7baebe62b6a2e",
+      "decimals": 9
+    },
+    "FLUX": {
+      "name": "Flux",
+      "symbol": "FLUX",
+      "contract": "0x720CD16b011b987Da3518fbf38c3071d4F0D1495",
+      "decimals": 8
+    },
+    "GT": {
+      "name": "GateToken",
+      "symbol": "GT",
+      "contract": "0xe66747a101bff2dba3697199dcce5b743b454759",
+      "decimals": 18
+    },
+    "HOT": {
+      "name": "Holo",
+      "symbol": "HOT",
+      "contract": "0x6c6ee5e31d828de241282b9606c8e98ea48526e2",
+      "decimals": 18
+    },
+    "INJ": {
+      "name": "Injective",
+      "symbol": "INJ",
+      "contract": "0xe28b3b32b6c345a34ff64674606124dd5aceca30",
+      "decimals": 18
+    },
+    "LINK": {
+      "name": "Chainlink",
+      "symbol": "LINK",
+      "contract": "0x514910771af9ca656af840dff83e8264ecf986ca",
+      "decimals": 18
+    },
+    "MANA": {
+      "name": "Decentraland",
+      "symbol": "MANA",
+      "contract": "0x0f5d2fb29fb7d3cfee444a200298f468908cc942",
+      "decimals": 18
+    },
+    "MATIC": {
+      "name": "Polygon",
+      "symbol": "MATIC",
+      "contract": "0x7d1afa7b718fb893db30a3abc0cfc608aacfebb0",
+      "decimals": 18
+    },
+    "PAXG": {
+      "name": "PAX Gold",
+      "symbol": "PAXG",
+      "contract": "0x45804880de22913dafe09f4980848ece6ecbaf78",
+      "decimals": 18
+    },
+    "QNT": {
+      "name": "Quant",
+      "symbol": "QNT",
+      "contract": "0x4a220E6096B25EADb88358cb44068A3248254675",
+      "decimals": 18
+    },
+    "REN": {
+      "name": "Ren",
+      "symbol": "REN",
+      "contract": "0x408e41876cccdc0f92210600ef50372656052a38",
+      "decimals": 18
+    },
+    "SKL": {
+      "name": "SKALE",
+      "symbol": "SKL",
+      "contract": "0x00c83aecc790e8a4453e5dd3b0b4b3680501a7a7",
+      "decimals": 18
+    },
+    "SNT": {
+      "name": "Status",
+      "symbol": "SNT",
+      "contract": "0x744d70fdbe2ba4cf95131626614a1763df805b9e",
+      "decimals": 18
+    },
+    "SNX": {
+      "name": "Synthetix Network",
+      "symbol": "SNX",
+      "contract": "0xc011a73ee8576fb46f5e1c5751ca3b9fe0af2a6f",
+      "decimals": 18
+    },
+    "STORJ": {
+      "name": "Storj",
+      "symbol": "STORJ",
+      "contract": "0xb64ef51c888972c908cfacf59b47c1afbc0ab8ac",
+      "decimals": 8
+    },
+    "TUSD": {
+      "name": "TrueUSD",
+      "symbol": "TUSD",
+      "contract": "0x0000000000085d4780b73119b644ae5ecd22b376",
+      "decimals": 18
+    },
+    "UNI": {
+      "name": "Uniswap",
+      "symbol": "UNI",
+      "contract": "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984",
+      "decimals": 18
+    },
+    "USDC": {
+      "name": "USD Coin",
+      "symbol": "USDC",
+      "contract": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "decimals": 6
+    },
+    "USDP": {
+      "name": "Pax Dollar",
+      "symbol": "USDP",
+      "contract": "0x8e870d67f660d95d5be530380d0ec0bd388289e1",
+      "decimals": 18
+    },
+    "USDT": {
+      "name": "Tether",
+      "symbol": "USDT",
+      "contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6
+    },
+    "VERSE": {
+      "name": "Verse",
+      "symbol": "VERSE",
+      "contract": "0x249cA82617eC3DfB2589c4c17ab7EC9765350a18",
+      "decimals": 18
+    },
+    "WOO": {
+      "name": "WOO Network",
+      "symbol": "WOO",
+      "contract": "0x4691937a7508860f876c9c0a2a617e7d9e945d4b",
+      "decimals": 18
+    },
+    "XCN": {
+      "name": "Onyxcoin",
+      "symbol": "XCN",
+      "contract": "0xa2cd3d43c775978a96bdbf12d733d5a1ed94fb18",
+      "decimals": 18
+    }
+  }
+}

@@ -42,7 +42,7 @@ features:
     link: /guide/websocket
     linkText: WebSocket
   - title: External wallets
-    details: Optional BTC, ETH, DASH, and DOGE key/address derivation and validation.
+    details: Optional BTC, ETH, DASH, and DOGE key/address derivation and validation, with clients for BTC, ETH, and ERC-20 tokens.
     link: /guide/external-coins
     linkText: External coins
   - title: Modular imports
