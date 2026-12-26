@@ -6,10 +6,11 @@ import {
   dustLimit,
   feeForSize,
   getTransactionId,
-  parsePreviousTransaction,
   planTransfer,
+  readCoin,
   scriptToAddress,
   signTransfer,
+  type SpendableCoin,
 } from '../btcTransaction';
 import vectors from './vectors.json';
 
@@ -18,11 +19,9 @@ import vectors from './vectors.json';
 const {previous, transfers} = vectors.btc;
 const network = bitcoin.networks.bitcoin;
 const signer = createSigner(Buffer.from(vectors.privateKey, 'hex'), network);
-const utxos = [100_000n, 50_000n, 600n].map((value, vout) => ({
-  txid: previous.txid,
-  vout,
-  value,
-}));
+const utxos = [0, 1, 2].map(
+  vout => readCoin(previous.raw, vout, signer.script) as SpendableCoin,
+);
 
 const prepare = (to: string, amount: bigint | 'max', feeRate: number) => {
   const recipientScript = addressToScript(to, network);
@@ -37,14 +36,6 @@ const prepare = (to: string, amount: bigint | 'max', feeRate: number) => {
   return {
     ...signTransfer({
       plan,
-      previous: plan.inputs.map(
-        input =>
-          parsePreviousTransaction(
-            previous.raw,
-            input,
-            signer.script,
-          ) as Uint8Array,
-      ),
       signer,
       recipientScript,
       network,
@@ -182,22 +173,25 @@ test('scriptToAddress returns null for a script without an address', () => {
   expect(toAddress(`0014${'00'.repeat(20)}`)).toMatch(/^bc1q/);
 });
 
-test('parsePreviousTransaction refuses a transaction that does not match', () => {
-  const [coin] = utxos;
-  const parse = (raw: string, input = coin, script = signer.script) =>
-    parsePreviousTransaction(raw, input, script);
-
-  expect(parse(previous.raw)).toBeDefined();
-  expect(parse('00')).toBeUndefined();
-  expect(parse(transfers.p2pkh.raw)).toBeUndefined();
-  expect(parse(previous.raw, {...coin, value: 99_999n})).toBeUndefined();
-  expect(parse(previous.raw, {...coin, vout: 7})).toBeUndefined();
+test('readCoin takes the id and the amount from the transaction', () => {
   expect(
-    parse(
-      previous.raw,
-      coin,
-      addressToScript(transfers.p2tr.to, network) as typeof signer.script,
+    utxos.map(
+      ({txid, vout, value}) => `${txid === previous.txid} ${vout} ${value}`,
     ),
+  ).toEqual(['true 0 100000', 'true 1 50000', 'true 2 600']);
+});
+
+test('readCoin refuses what the script does not own', () => {
+  const {script} = signer;
+
+  expect(readCoin('00', 0, script)).toBeUndefined();
+  expect(readCoin(undefined as never, 0, script)).toBeUndefined();
+  expect(readCoin(previous.raw, 7, script)).toBeUndefined();
+  // The first output of this transfer belongs to the recipient.
+  expect(readCoin(transfers.p2pkh.raw, 0, script)).toBeUndefined();
+  expect(readCoin(transfers.p2pkh.raw, 1, script)).toBeDefined();
+  expect(
+    readCoin(previous.raw, 0, addressToScript(transfers.p2tr.to, network)),
   ).toBeUndefined();
 });
 

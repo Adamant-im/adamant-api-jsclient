@@ -1,18 +1,19 @@
 /**
  * Ethereum: deterministic key and address derivation from an ADAMANT
  * passphrase, address validation, and a client for balances, transfers, fees,
- * signing and broadcasting of ETH and ERC-20 tokens.
+ * signing, offline as well, and broadcasting of ETH and ERC-20 tokens.
  *
  * @module
  */
 
 export {eth} from './ethWallet';
-export {EthClient, erc20Tokens, ethEndpoints} from './client/ethClient';
+export {EthClient, erc20Tokens} from './client/ethClient';
 export type {
   Erc20Token,
   EthClientOptions,
   EthFee,
   EthFeeOptions,
+  EthSignOptions,
   EthTokenTransfer,
   EthTransaction,
   EthTransferOptions,

@@ -230,15 +230,21 @@ export const planTransfer = <T extends Utxo>({
   );
 };
 
+/** A coin together with the complete transaction that created it. */
+export interface SpendableCoin extends Utxo {
+  previous: Uint8Array;
+}
+
 /**
- * Transaction that `raw` encodes, or `undefined` when it does not match `txid`
- * or has no such output.
+ * Coin in the output `vout` of the transaction that `raw` encodes, or
+ * `undefined` when `script` does not own one there. The id and the amount come
+ * from the transaction itself, so they cannot be wrong.
  */
-export const parsePreviousTransaction = (
+export const readCoin = (
   raw: string,
-  {txid, vout, value}: Utxo,
+  vout: number,
   script: Uint8Array,
-): Uint8Array | undefined => {
+): SpendableCoin | undefined => {
   let transaction: bitcoin.Transaction;
 
   try {
@@ -248,12 +254,15 @@ export const parsePreviousTransaction = (
   }
 
   const output = transaction.outs[vout];
-  const matches =
-    transaction.getId() === txid &&
-    output?.value === value &&
-    isSameScript(output.script, script);
 
-  return matches ? transaction.toBuffer() : undefined;
+  return output && isSameScript(output.script, script)
+    ? {
+        txid: transaction.getId(),
+        vout,
+        value: output.value,
+        previous: transaction.toBuffer(),
+      }
+    : undefined;
 };
 
 /** Id of a signed transaction in hex. */
@@ -272,19 +281,17 @@ const isSameScript = (a: Uint8Array, b: Uint8Array) =>
   Buffer.compare(a, b) === 0;
 
 /**
- * Signs the plan. `previous` holds the complete transaction of every input: a
- * P2PKH signature does not cover the input amounts, so an endpoint that reports
- * a wrong amount could otherwise make the sender lose the difference as a fee.
+ * Signs the plan. Every input comes with its complete transaction: a P2PKH
+ * signature does not cover the input amounts, so an endpoint that reports a
+ * wrong amount could otherwise make the sender lose the difference as a fee.
  */
 export const signTransfer = ({
   plan,
-  previous,
   signer,
   recipientScript,
   network,
 }: {
-  plan: TransferPlan;
-  previous: readonly Uint8Array[];
+  plan: TransferPlan<SpendableCoin>;
   signer: BtcSigner;
   recipientScript: Uint8Array;
   network: bitcoin.Network;
@@ -292,12 +299,12 @@ export const signTransfer = ({
   const psbt = new bitcoin.Psbt({network});
   psbt.setVersion(2);
 
-  plan.inputs.forEach(({txid, vout}, index) => {
+  plan.inputs.forEach(({txid, vout, previous}) => {
     psbt.addInput({
       hash: txid,
       index: vout,
       sequence: SEQUENCE,
-      nonWitnessUtxo: previous[index],
+      nonWitnessUtxo: previous,
     });
   });
   psbt.addOutput({script: recipientScript, value: plan.amount});

@@ -21,7 +21,12 @@ import {
 } from 'adamant-api';
 import {AdamantApi as ExplicitAdamantApi} from 'adamant-api/adm';
 import {AdamantApi as ApiEntryAdamantApi} from 'adamant-api/api';
-import {btc, BtcClient, type BtcClientOptions} from 'adamant-api/coins/btc';
+import {
+  btc,
+  BtcClient,
+  type BtcClientOptions,
+  type BtcCoin,
+} from 'adamant-api/coins/btc';
 import {dash} from 'adamant-api/coins/dash';
 import {doge} from 'adamant-api/coins/doge';
 import {
@@ -119,11 +124,28 @@ const listTransfers = (client: EthClient): Promise<TransferList> =>
 const broadcast = (client: EthClient, {raw}: PreparedEthTransfer) =>
   client.broadcast(raw);
 assert.equal(typeof listTransfers, 'function');
+const signBtc = (coins: BtcCoin[]) =>
+  new BtcClient().signTransfer({
+    privateKey: '11'.repeat(32),
+    to: '1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2',
+    amount: 'max',
+    coins,
+    feeRate: 1,
+  });
+const signedOffline: PreparedEthTransfer = new EthClient().signTransfer({
+  privateKey: '11'.repeat(32),
+  to: '0x0000000000000000000000000000000000000001',
+  amount: 1n,
+  nonce: 0,
+  fee: {gasLimit: 21_000n, maxFeePerGas: 1n, maxPriorityFeePerGas: 1n},
+});
 assert.equal(typeof broadcast, 'function');
+assert.throws(() => signBtc([]), CoinError);
+assert.match(signedOffline.raw, /^0x02/);
 await assert.rejects(
   new BtcClient(btcOptions).getHeight(),
   (error: unknown) =>
-    error instanceof CoinError && error.code === 'UNAVAILABLE',
+    error instanceof CoinError && error.code === 'NOT_CONFIGURED',
 );
 
 console.log('ESM package imports and runtime checks passed.');

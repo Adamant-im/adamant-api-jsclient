@@ -15,6 +15,7 @@ import {
 } from './ethTransaction';
 import {callRpc} from './jsonRpc';
 import {
+  assertFeeLimit,
   checkAmount,
   checkCount,
   checkMaxFee,
@@ -58,40 +59,20 @@ export const erc20Tokens = Object.fromEntries(
   ]),
 ) as Record<keyof typeof erc20TokenMetadata, Erc20Token>;
 
-/** Public JSON-RPC nodes that answer without a key. */
-const PUBLIC_NODES = [
-  'https://eth.api.pocket.network',
-  'https://public-eth.nownodes.io',
-  'https://gateway.tenderly.co/public/mainnet',
-];
-
-/**
- * Default endpoints of `EthClient` in order of preference: the ones from
- * `adamant-wallets`, then public ones as a fallback.
- */
-export const ethEndpoints: {
-  readonly nodes: readonly string[];
-  readonly indexers: readonly string[];
-} = {
-  nodes: [...eth.metadata.nodes, ...PUBLIC_NODES],
-  indexers: eth.metadata.indexers,
-};
-
 export interface EthClientOptions extends CoinClientOptions {
   /**
-   * JSON-RPC URLs in order of preference, a URL with an access key included. The
-   * list replaces the default one, `ethEndpoints.nodes`.
+   * JSON-RPC URLs in order of preference, a URL with an access key included.
+   * Only `signTransfer` works without nodes.
    */
   nodes?: readonly string[];
   /**
    * [eth-indexer](https://github.com/Adamant-im/ETH-transactions-storage) URLs
-   * in order of preference. Only `getTransfers` for ETH needs them. The list
-   * replaces the default one, `ethEndpoints.indexers`.
+   * in order of preference. Only `getTransfers` for ETH needs them.
    */
   indexers?: readonly string[];
   /**
    * Chain id that nodes must have and transactions are signed for. Default: `1`,
-   * the main network. Other chains are for tests and have no default endpoints.
+   * the main network. Other chains are for tests.
    */
   chainId?: number;
 }
@@ -170,6 +151,21 @@ export type EthTransferOptions = TransferSecret & {
   >;
 };
 
+export type EthSignOptions = TransferSecret & {
+  /** An address in mixed case has to have a valid EIP-55 checksum. */
+  to: string;
+  /** Smallest unit: wei, or the unit of the token. */
+  amount: bigint;
+  /** Omit for ETH. */
+  token?: Erc20Token;
+  /** Number of the transaction in the account, as `getNonce` returns it. */
+  nonce: number;
+  /** Gas limit and gas prices, as `estimateFee` returns them. */
+  fee: Pick<EthFee, 'gasLimit' | 'maxFeePerGas' | 'maxPriorityFeePerGas'>;
+  /** Highest fee in wei. A transfer that may need more is not signed. */
+  maxFee?: bigint;
+};
+
 export interface PreparedEthTransfer {
   /** Save it together with `raw` before `broadcast(raw)`. */
   txid: string;
@@ -197,7 +193,11 @@ const LOG_WINDOW = 10_000;
 const MAX_LOG_WINDOWS = 400;
 const RE_LOG_WINDOW_REFUSED =
   /range|too (many|large|big)|more than|exceed|limited to|response size/i;
-const INDEXER_PAGE = 500;
+/**
+ * Rows per request to the indexer, for a lower `limit` as well: its database
+ * searches the whole table for a few rows, and the request runs into a timeout.
+ */
+const INDEXER_PAGE = 1000;
 
 /** Gas of an ETH transfer to an account without code. */
 const TRANSFER_GAS = 21_000n;
@@ -261,6 +261,12 @@ const getBlockTime = async (endpoint: Endpoint, height: number) =>
       'block',
     ).timestamp,
     'block time',
+  );
+
+const getNextNonce = async (endpoint: Endpoint, address: string) =>
+  readNumber(
+    await callRpc(endpoint, 'eth_getTransactionCount', [address, 'pending']),
+    'nonce',
   );
 
 /** Balance in a block: `latest` or a height. */
@@ -476,7 +482,8 @@ const readFee = (fee: EthTransferOptions['fee'] = {}) => {
 
 /**
  * Ethereum client with ERC-20 support: balance, transfers, fees, signing and
- * broadcasting.
+ * broadcasting. The library has no list of nodes or indexers: pass your own.
+ * Without them only `signTransfer` works.
  *
  * All amounts are `bigint` in the smallest unit. Every method rejects with a
  * `CoinError` when no endpoint gives a usable answer: a failed request is never
@@ -488,18 +495,21 @@ export class EthClient {
   readonly #indexers: EndpointPool;
 
   constructor(options: EthClientOptions = {}) {
-    const {chainId = MAINNET_CHAIN_ID, nodes, indexers, ...common} = options;
+    const {
+      chainId = MAINNET_CHAIN_ID,
+      nodes = [],
+      indexers = [],
+      ...common
+    } = options;
     checkCount('chainId', chainId, 1);
 
-    const defaults =
-      chainId === MAINNET_CHAIN_ID ? ethEndpoints : {nodes: [], indexers: []};
     const checkedNodes = new WeakSet<Endpoint>();
 
     this.#chainId = chainId;
     this.#nodes = new EndpointPool({
       ...common,
       label: 'ETH node',
-      urls: nodes ?? defaults.nodes,
+      urls: nodes,
       maxLag: MAX_LAG,
       getHeight: async (endpoint, timeout) => {
         if (!checkedNodes.has(endpoint)) {
@@ -517,7 +527,7 @@ export class EthClient {
     this.#indexers = new EndpointPool({
       ...common,
       label: 'ETH indexer',
-      urls: indexers ?? defaults.indexers,
+      urls: indexers,
       maxLag: MAX_INDEXER_LAG,
       getHeight: async (endpoint, timeout) =>
         this.#getIndexedHeight(endpoint, timeout),
@@ -608,6 +618,16 @@ export class EthClient {
     );
   }
 
+  /**
+   * Nonce of the next transaction of an address, pending ones included. A
+   * transfer that was signed but not sent is unknown to the nodes.
+   */
+  async getNonce(address: string): Promise<number> {
+    const owner = normalizeAddress(address, 'address');
+
+    return this.#nodes.run(endpoint => getNextNonce(endpoint, owner));
+  }
+
   /** Current fee of a transfer of ETH or a token. */
   async estimateFee(options: EthFeeOptions = {}): Promise<EthFee> {
     const {token, from, to, amount = 1n} = options;
@@ -657,28 +677,18 @@ export class EthClient {
       nonce: requestedNonce,
       maxFee: feeLimit,
     } = options;
-    const privateKey = readPrivateKey(
-      options,
-      passphrase => eth.keys(passphrase).privateKey,
-    );
-    const from = privateKeyToAddress(privateKey);
-    const contract = readToken(options.token);
-    const to = readRecipient(options.to, contract);
+    const {from, to, contract, sign} = this.#readTransfer(options);
     const custom = readFee(options.fee);
     if (requested !== 'max') {
       checkAmount(requested);
     }
-    checkMaxFee(feeLimit);
     if (requestedNonce !== undefined) {
       checkCount('nonce', requestedNonce, 0);
     }
 
     return this.#nodes.run(async endpoint => {
       const [nonce, prices, ethBalance, tokenBalance] = await Promise.all([
-        requestedNonce ??
-          callRpc(endpoint, 'eth_getTransactionCount', [from, 'pending']).then(
-            count => readNumber(count, 'nonce'),
-          ),
+        requestedNonce ?? getNextNonce(endpoint, from),
         getGasPrices(endpoint),
         getBalanceAt(endpoint, from, undefined, 'latest'),
         contract ? getBalanceAt(endpoint, from, contract, 'latest') : 0n,
@@ -723,12 +733,7 @@ export class EthClient {
         custom.maxPriorityFeePerGas ?? prices.maxPriorityFeePerGas;
       const maxFee = gasLimit * maxFeePerGas;
 
-      if (feeLimit !== undefined && maxFee > feeLimit) {
-        throw new CoinError(
-          'FEE_LIMIT_EXCEEDED',
-          `The fee of up to ${maxFee} wei is above the limit of ${feeLimit} wei`,
-        );
-      }
+      assertFeeLimit(maxFee, feeLimit, 'wei');
 
       if (contract) {
         assertCovers(ethBalance, maxFee, 'wei', 'the fee');
@@ -737,23 +742,45 @@ export class EthClient {
         amount = isMax ? ethBalance - maxFee : amount;
       }
 
-      const signed = signTransaction(
-        {
-          chainId: this.#chainId,
-          nonce,
-          maxFeePerGas,
-          maxPriorityFeePerGas:
-            priorityFee < maxFeePerGas ? priorityFee : maxFeePerGas,
-          gasLimit,
-          to: contract ?? to,
-          value: contract ? 0n : amount,
-          data: contract ? encodeTransfer(to, amount) : '0x',
-        },
-        privateKey,
-      );
-
-      return {...signed, nonce, amount, maxFee};
+      return sign({
+        nonce,
+        amount,
+        gasLimit,
+        maxFeePerGas,
+        maxPriorityFeePerGas:
+          priorityFee < maxFeePerGas ? priorityFee : maxFeePerGas,
+      });
     });
+  }
+
+  /**
+   * Signs an EIP-1559 transfer offline: it asks no node, so the client needs
+   * none. Get `nonce` and `fee` from `getNonce` and `estimateFee`, on another
+   * machine if you like, and send the result with `broadcast`.
+   *
+   * Unlike `prepareTransfer` it cannot check the balance, nor whether the token
+   * contract accepts the transfer. A transfer that fails in a block costs its
+   * fee.
+   */
+  signTransfer(options: EthSignOptions): PreparedEthTransfer {
+    const {amount, nonce, maxFee: feeLimit} = options;
+    const {sign} = this.#readTransfer(options);
+    const {gasLimit, maxFeePerGas, maxPriorityFeePerGas} = readFee(options.fee);
+    checkAmount(amount);
+    checkCount('nonce', nonce, 0);
+    if (
+      gasLimit === undefined ||
+      maxFeePerGas === undefined ||
+      maxPriorityFeePerGas === undefined
+    ) {
+      throw new CoinError(
+        'INVALID_PARAMETER',
+        '`fee` needs `gasLimit`, `maxFeePerGas` and `maxPriorityFeePerGas`',
+      );
+    }
+    assertFeeLimit(gasLimit * maxFeePerGas, feeLimit, 'wei');
+
+    return sign({nonce, amount, gasLimit, maxFeePerGas, maxPriorityFeePerGas});
   }
 
   /**
@@ -776,6 +803,50 @@ export class EthClient {
       send: endpoint => callRpc(endpoint, 'eth_sendRawTransaction', [raw]),
       isKnown: async () => (await this.getTransaction(txid)) !== null,
     });
+  }
+
+  /** Checks what `prepareTransfer` and `signTransfer` have in common. */
+  #readTransfer(
+    options: TransferSecret &
+      Pick<EthTransferOptions, 'to' | 'token' | 'maxFee'>,
+  ) {
+    const privateKey = readPrivateKey(
+      options,
+      passphrase => eth.keys(passphrase).privateKey,
+    );
+    const contract = readToken(options.token);
+    const to = readRecipient(options.to, contract);
+    checkMaxFee(options.maxFee);
+
+    return {
+      from: privateKeyToAddress(privateKey),
+      to,
+      contract,
+      sign: ({
+        amount,
+        ...details
+      }: {
+        nonce: number;
+        amount: bigint;
+        gasLimit: bigint;
+        maxFeePerGas: bigint;
+        maxPriorityFeePerGas: bigint;
+      }): PreparedEthTransfer => ({
+        ...signTransaction(
+          {
+            ...details,
+            chainId: this.#chainId,
+            to: contract ?? to,
+            value: contract ? 0n : amount,
+            data: contract ? encodeTransfer(to, amount) : '0x',
+          },
+          privateKey,
+        ),
+        nonce: details.nonce,
+        amount,
+        maxFee: details.gasLimit * details.maxFeePerGas,
+      }),
+    };
   }
 
   /** Tokens such as USDT return nothing, others return `false` for a failure. */
@@ -1058,7 +1129,7 @@ export class EthClient {
     return toInteger(toRecord(row, 'indexed height').max, 'indexed height');
   }
 
-  /** Up to `limit + 1` ETH transactions, newest first. */
+  /** ETH transactions, newest first. More than `limit` when there are more. */
   async #getIndexedTransfers(
     endpoint: Endpoint,
     column: string,
@@ -1077,7 +1148,7 @@ export class EthClient {
           [column]: `eq.${owner}`,
           contract_to: 'eq.',
           order: 'time.desc,txhash.desc',
-          limit: String(Math.min(limit + 1 - rows.length, INDEXER_PAGE)),
+          limit: String(INDEXER_PAGE),
           ...(fromBlock !== undefined && {block: `gte.${fromBlock}`}),
           ...(last && {
             or: `(time.lt.${last.time},and(time.eq.${last.time},txhash.lt.${last.txhash}))`,

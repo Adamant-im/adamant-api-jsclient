@@ -83,9 +83,14 @@ describe('options', () => {
 
   test('a pool without endpoints says so', async () => {
     const {pool, ask} = createPool([]);
+    const error = {
+      code: 'NOT_CONFIGURED',
+      message: 'No test node is configured',
+    };
 
-    expect(pool.isEmpty).toBe(true);
-    await expect(ask()).rejects.toThrow('No test node is configured');
+    await expect(ask()).rejects.toMatchObject(error);
+    await expect(pool.find(async () => 1)).rejects.toMatchObject(error);
+    await expect(pool.submit(async () => 1)).rejects.toMatchObject(error);
   });
 });
 
@@ -240,6 +245,129 @@ describe('failover', () => {
     });
 
     await expect(ask()).rejects.toBe(failure);
+  });
+});
+
+describe('a rate limit of the last endpoint', () => {
+  /** Answers `value`, but refuses the requests whose numbers are in `limited`. */
+  const startLimited = async (
+    limited: (request: number) => boolean,
+    retryAfter: string | undefined = '0.02',
+  ) => {
+    const state = {requests: 0, active: 0, mostActive: 0};
+    const url = await startServer(async request => {
+      if (JSON.parse(request.body).method === 'height') {
+        return answerRpc({height: () => 100}, request);
+      }
+
+      state.requests += 1;
+      const isLimited = limited(state.requests);
+      state.active += 1;
+      state.mostActive = Math.max(state.mostActive, state.active);
+      await new Promise(resolve => {
+        setTimeout(resolve, 5);
+      });
+      state.active -= 1;
+
+      return isLimited
+        ? {
+            status: 429,
+            headers: retryAfter ? {'retry-after': retryAfter} : undefined,
+            body: '',
+          }
+        : answerRpc({value: () => 'ok'}, request);
+    });
+
+    return {url, state};
+  };
+
+  test('the same request is sent again after a pause', async () => {
+    const {url, state} = await startLimited(request => request <= 3);
+    const {ask, messages} = createPool([url]);
+
+    expect(await ask()).toBe('ok');
+    expect(state.requests).toBe(4);
+    expect(messages).toEqual([]);
+  });
+
+  test('the pause is a second without a header', async () => {
+    const {url} = await startLimited(request => request === 1, '');
+    const {ask} = createPool([url]);
+    const startedAt = Date.now();
+
+    expect(await ask()).toBe('ok');
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(990);
+  });
+
+  test('requests go one at a time from then on', async () => {
+    const {url, state} = await startLimited(request => request <= 5);
+    const {pool} = createPool([url]);
+    const work = async (endpoint: Endpoint) => {
+      const first = await Promise.all(
+        [1, 2, 3, 4, 5].map(() => callRpc(endpoint, 'value')),
+      );
+      return first.join();
+    };
+
+    expect(await pool.run(work)).toBe('ok,ok,ok,ok,ok');
+    expect(state).toMatchObject({requests: 10, mostActive: 5});
+
+    // All at once again, as the queue is empty.
+    state.mostActive = 0;
+    expect(await pool.run(work)).toBe('ok,ok,ok,ok,ok');
+    expect(state).toMatchObject({requests: 15, mostActive: 5});
+  });
+
+  test('it gives up after ten pauses, for all waiting requests', async () => {
+    const {url, state} = await startLimited(() => true, '0.001');
+    const {pool} = createPool([url]);
+
+    await expect(
+      pool.run(endpoint =>
+        Promise.all([callRpc(endpoint, 'value'), callRpc(endpoint, 'value')]),
+      ),
+    ).rejects.toMatchObject({
+      code: 'UNAVAILABLE',
+      failures: [{reason: 'HTTP 429'}],
+    });
+    // Two at once, then ten attempts of the first one.
+    expect(state.requests).toBe(12);
+  });
+
+  test('a long pause is not worth waiting for', async () => {
+    const {url, state} = await startLimited(() => true, '3600');
+
+    await expect(createPool([url]).ask()).rejects.toThrow('HTTP 429');
+    expect(state.requests).toBe(1);
+  });
+
+  test('another failure is not repeated here', async () => {
+    const calls: string[] = [];
+    const url = await startBroken({status: 500, body: ''}, calls);
+
+    await expect(
+      createPool([url]).pool.find(endpoint => callRpc(endpoint, 'value')),
+    ).rejects.toThrow('HTTP 500');
+    expect(calls).toEqual(['height', 'value']);
+  });
+
+  test('nobody waits while there is another endpoint', async () => {
+    const {url, state} = await startLimited(() => true);
+    const {ask} = createPool([url, await startHealthy('second')]);
+
+    expect(await ask()).toBe('second');
+    expect(state.requests).toBe(1);
+  });
+
+  test('a request with an effect waits as well', async () => {
+    const {url, state} = await startLimited(request => request === 1);
+    const {pool} = createPool([url]);
+
+    expect(await pool.submit(endpoint => callRpc(endpoint, 'value'))).toEqual({
+      accepted: true,
+      failures: [],
+    });
+    expect(state.requests).toBe(2);
   });
 });
 

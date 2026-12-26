@@ -2,6 +2,8 @@
  * Reason of a {@link CoinError}:
  *
  * - `INVALID_PARAMETER`: an argument is wrong. Nothing was sent.
+ * - `NOT_CONFIGURED`: the client was created without the nodes or the indexers
+ *   that the method needs. Nothing was sent.
  * - `INSUFFICIENT_FUNDS`: the coins do not cover the amount and the fee.
  * - `DUST`: the amount is too small for the network to relay it.
  * - `FEE_LIMIT_EXCEEDED`: the fee is above `maxFee`. Nothing was signed.
@@ -16,6 +18,7 @@
  */
 export type CoinErrorCode =
   | 'INVALID_PARAMETER'
+  | 'NOT_CONFIGURED'
   | 'INSUFFICIENT_FUNDS'
   | 'DUST'
   | 'FEE_LIMIT_EXCEEDED'

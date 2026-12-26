@@ -35,15 +35,7 @@
       "status": "active",
       "createCoin": true,
       "defaultVisibility": true,
-      "defaultOrdinalLevel": 10,
-      "nodes": [
-        "https://btcnode3.adamant.im/bitcoind",
-        "https://btcnode3.bbry.org/bitcoind"
-      ],
-      "indexers": [
-        "https://btcnode3.adamant.im",
-        "https://btcnode3.bbry.org"
-      ]
+      "defaultOrdinalLevel": 10
     },
     "ETH": {
       "name": "Ethereum",
@@ -59,15 +51,7 @@
       "status": "active",
       "createCoin": true,
       "defaultVisibility": true,
-      "defaultOrdinalLevel": 20,
-      "nodes": [
-        "https://ethnode3.adamant.im",
-        "https://ethnode2.bbry.org"
-      ],
-      "indexers": [
-        "https://ethnode3.adamant.im",
-        "https://ethnode2.bbry.org"
-      ]
+      "defaultOrdinalLevel": 20
     },
     "DASH": {
       "name": "Dash",
