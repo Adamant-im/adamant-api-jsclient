@@ -49,14 +49,14 @@ pnpm audit           # dependency changes
 pnpm fix             # apply project formatting and safe lint fixes
 ```
 
-Report the exact commands run and any skipped or blocked validation in the pull request. Changes to key derivation, encryption, or transactions must preserve the established test vectors.
+Report the exact commands run and any skipped or blocked validation in the pull request. Changes to key derivation, encryption, or transactions must preserve the established test vectors. Vectors for signed coin transfers come from an independent library, never from the output of this one.
 
 ## Project structure
 
 - `src/adm/`: explicit ADM-only public surface
 - `src/api/`: `AdamantApi`, request helpers, and generated DTOs
 - `src/helpers/`: keys, encryption, transactions, health checks, sockets, and shared utilities
-- `src/coins/`: optional BTC, ETH, DASH, and DOGE implementations
+- `src/coins/`: optional BTC, ETH, DASH, and DOGE implementations; `src/coins/client/` holds the BTC and ETH clients
 - `src/metadata/`: generated wallet metadata and its typed public API
 - `scripts/`: repository maintenance and deterministic generation tools
 - `examples/`: small usage examples
