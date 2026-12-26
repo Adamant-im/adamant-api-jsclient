@@ -22,16 +22,19 @@ import {
   addressToScript,
   createSigner,
   getTransactionId,
-  parsePreviousTransaction,
   planTransfer,
+  readCoin,
   scriptToAddress,
   signTransfer,
+  type SpendableCoin,
+  type TransferPlan,
   type Utxo,
 } from './btcTransaction';
 import {type Endpoint, EndpointPool} from './endpoints';
 import {CoinError} from './errors';
 import {callRpc} from './jsonRpc';
 import {
+  assertFeeLimit,
   checkAmount,
   checkCount,
   checkMaxFee,
@@ -45,33 +48,6 @@ import type {
   TransferList,
   TransferSecret,
 } from './types';
-
-/** Public Bitcoin nodes that answer without a key. */
-const PUBLIC_NODES = [
-  'https://public-btc.nownodes.io',
-  'https://bitcoin-rpc.publicnode.com',
-  'https://api.zan.top/btc-mainnet',
-];
-
-/** Public Esplora APIs that answer without a key. */
-const PUBLIC_INDEXERS = [
-  'https://blockstream.info/api',
-  'https://mempool.space/api',
-  'https://btcscan.org/api',
-  'https://mempool.bitaroo.net/api',
-];
-
-/**
- * Default endpoints of `BtcClient` in order of preference: the ones from
- * `adamant-wallets`, then public ones as a fallback.
- */
-export const btcEndpoints: {
-  readonly nodes: readonly string[];
-  readonly indexers: readonly string[];
-} = {
-  nodes: [...btc.metadata.nodes, ...PUBLIC_NODES],
-  indexers: [...btc.metadata.indexers, ...PUBLIC_INDEXERS],
-};
 
 export type BtcNetwork = 'mainnet' | 'testnet' | 'regtest';
 
@@ -99,19 +75,18 @@ export interface BtcClientOptions extends CoinClientOptions {
   /**
    * Bitcoin Core JSON-RPC URLs in order of preference. Everything that a node
    * can answer comes from them: the height, fee rates, coins, transactions and
-   * broadcasting. The list replaces the default one, `btcEndpoints.nodes`.
+   * broadcasting. Only `signTransfer` works without nodes.
    */
   nodes?: readonly string[];
   /**
    * Esplora API base URLs in order of preference, such as
    * `https://blockstream.info/api`. They only fill the gaps of the nodes: which
    * coins and transactions an address has, and which block holds a transaction.
-   * The list replaces the default one, `btcEndpoints.indexers`.
    */
   indexers?: readonly string[];
   /**
-   * Default: `mainnet`. The other networks are for tests and have no default
-   * endpoints. `btc.keys()` always returns the mainnet address.
+   * Default: `mainnet`. The other networks are for tests. `btc.keys()` always
+   * returns the mainnet address.
    */
   network?: BtcNetwork;
 }
@@ -152,6 +127,34 @@ export type BtcTransferOptions = TransferSecret & {
   confirmations?: number;
 };
 
+/** An unspent coin (UTXO) with everything that is needed to spend it offline. */
+export interface BtcCoin {
+  txid: string;
+  /** Number of the output in the transaction. */
+  vout: number;
+  /** Satoshi. */
+  amount: bigint;
+  confirmations: number;
+  /** Complete transaction `txid` in hex. It proves the amount of the coin. */
+  rawTransaction: string;
+}
+
+export type BtcSignOptions = TransferSecret & {
+  /** P2PKH, P2SH, P2WPKH, P2WSH or P2TR address. */
+  to: string;
+  /** Satoshi, or `max` to send all `coins` minus the fee. */
+  amount: bigint | 'max';
+  /**
+   * Coins to choose from, as `getCoins` returns them. The id and the amount of a
+   * coin are read from `rawTransaction`.
+   */
+  coins: readonly Pick<BtcCoin, 'vout' | 'rawTransaction'>[];
+  /** Satoshi per virtual byte. */
+  feeRate: number;
+  /** Highest fee in satoshi. A transfer that needs more is not signed. */
+  maxFee?: bigint;
+};
+
 export interface PreparedBtcTransfer {
   /** Save it together with `raw` before `broadcast(raw)`. */
   txid: string;
@@ -163,11 +166,21 @@ export interface PreparedBtcTransfer {
   fee: bigint;
 }
 
+const checkFeeRate = (feeRate: number) => {
+  if (!(feeRate > 0 && feeRate < MAX_FEE_RATE)) {
+    throw new CoinError(
+      'INVALID_PARAMETER',
+      `\`feeRate\` has to be above 0 and below ${MAX_FEE_RATE}`,
+    );
+  }
+};
+
 /**
  * Bitcoin client: balance, transfers, fee rates, signing and broadcasting.
  *
  * It asks Bitcoin nodes first. Indexers only tell what to ask for: a node has
- * no list of the coins and transactions of an address.
+ * no list of the coins and transactions of an address. The library has no list
+ * of nodes or indexers: pass your own. Without them only `signTransfer` works.
  *
  * All amounts are `bigint` in satoshi. Every method rejects with a `CoinError`
  * when no endpoint gives a usable answer: a failed request is never an empty
@@ -181,29 +194,27 @@ export class BtcClient {
   readonly #chain: string;
 
   constructor(options: BtcClientOptions = {}) {
-    const {network = 'mainnet', nodes, indexers, ...common} = options;
+    const {network = 'mainnet', nodes = [], indexers = [], ...common} = options;
 
     if (!hasOwnProperty(NETWORKS, network)) {
       throw new CoinError('INVALID_PARAMETER', 'Unknown Bitcoin network');
     }
 
     const {parameters, chain} = NETWORKS[network];
-    const defaults =
-      network === 'mainnet' ? btcEndpoints : {nodes: [], indexers: []};
 
     this.#network = parameters;
     this.#chain = chain;
     this.#nodes = new EndpointPool({
       ...common,
       label: 'BTC node',
-      urls: nodes ?? defaults.nodes,
+      urls: nodes,
       maxLag: MAX_LAG,
       getHeight: (endpoint, timeout) => getNodeHeight(endpoint, chain, timeout),
     });
     this.#indexers = new EndpointPool({
       ...common,
       label: 'BTC indexer',
-      urls: indexers ?? defaults.indexers,
+      urls: indexers,
       maxLag: MAX_LAG,
       getHeight: getIndexerHeight,
     });
@@ -231,13 +242,41 @@ export class BtcClient {
     const {confirmations = 1} = options;
     checkCount('confirmations', confirmations, 0);
 
-    const coins = await this.#getCoins(address);
+    const coins = await this.#getCoins(address, 0);
     const sumWhere = (isConfirmed: boolean) =>
       coins
         .filter(coin => coin.confirmations >= confirmations === isConfirmed)
         .reduce((total, {value}) => total + value, 0n);
 
     return {confirmed: sumWhere(true), pending: sumWhere(false)};
+  }
+
+  /**
+   * Unspent coins of an address for `signTransfer`, each with the transaction
+   * that created it. An address that received many payments has many coins.
+   *
+   * @param options.confirmations Confirmations a coin needs. Default: `1`.
+   */
+  async getCoins(
+    address: string,
+    options: {confirmations?: number} = {},
+  ): Promise<BtcCoin[]> {
+    const {confirmations = 1} = options;
+    checkCount('confirmations', confirmations, 0);
+
+    const coins = await this.#getCoins(address, confirmations);
+    const complete = await this.#addPreviousTransactions(
+      coins,
+      addressToScript(address, this.#network),
+    );
+
+    return complete.map(({txid, vout, value, previous}, index) => ({
+      txid,
+      vout,
+      amount: value,
+      confirmations: coins[index].confirmations,
+      rawTransaction: Buffer.from(previous).toString('hex'),
+    }));
   }
 
   /**
@@ -387,60 +426,57 @@ export class BtcClient {
   async prepareTransfer(
     options: BtcTransferOptions,
   ): Promise<PreparedBtcTransfer> {
-    const {to, amount, maxFee, confirmations = 1} = options;
-    const privateKey = readPrivateKey(
-      options,
-      passphrase => btc.keys(passphrase).privateKey,
-    );
-    const network = this.#network;
-    const signer = createSigner(privateKey, network);
-    const recipientScript = addressToScript(to, network);
-
-    if (amount !== 'max') {
-      checkAmount(amount);
-    }
-    checkMaxFee(maxFee);
+    const {feeRate, confirmations = 1} = options;
+    const transfer = this.#readTransfer(options);
     checkCount('confirmations', confirmations, 0);
-    if (
-      options.feeRate !== undefined &&
-      !(options.feeRate > 0 && options.feeRate < MAX_FEE_RATE)
-    ) {
-      throw new CoinError(
-        'INVALID_PARAMETER',
-        `\`feeRate\` has to be above 0 and below ${MAX_FEE_RATE}`,
-      );
+    if (feeRate !== undefined) {
+      checkFeeRate(feeRate);
     }
 
-    const feeRate = options.feeRate ?? (await this.getFeeRate());
-    const coins = await this.#getCoins(signer.address);
-    const plan = planTransfer({
-      utxos: coins.filter(coin => coin.confirmations >= confirmations),
-      amount,
-      feeRate,
-      recipientScript,
-      changeScript: signer.script,
-    });
-
-    if (maxFee !== undefined && plan.fee > maxFee) {
-      throw new CoinError(
-        'FEE_LIMIT_EXCEEDED',
-        `The fee of ${plan.fee} satoshi is above the limit of ${maxFee} satoshi`,
-      );
-    }
-
-    const previous = await this.#getPreviousTransactions(
-      plan.inputs,
-      signer.script,
+    const rate = feeRate ?? (await this.getFeeRate());
+    const {address, script} = transfer.signer;
+    const plan = transfer.plan(
+      await this.#getCoins(address, confirmations),
+      rate,
     );
-    const signed = signTransfer({
-      plan,
-      previous,
-      signer,
-      recipientScript,
-      network,
-    });
 
-    return {...signed, amount: plan.amount, fee: plan.fee};
+    return transfer.sign({
+      ...plan,
+      inputs: await this.#addPreviousTransactions(plan.inputs, script),
+    });
+  }
+
+  /**
+   * Signs a transfer offline: it asks no endpoint, so the client needs none.
+   * Get `coins` and `feeRate` from `getCoins` and `getFeeRate`, on another
+   * machine if you like, and send the result with `broadcast`.
+   *
+   * A coin that was spent since then makes the transaction invalid. The network
+   * refuses it, and nothing is lost.
+   */
+  signTransfer(options: BtcSignOptions): PreparedBtcTransfer {
+    const {coins, feeRate} = options;
+    const transfer = this.#readTransfer(options);
+    checkFeeRate(feeRate);
+    if (!Array.isArray(coins)) {
+      throw new CoinError('INVALID_PARAMETER', '`coins` has to be an array');
+    }
+
+    const spendable = new Map<string, SpendableCoin>();
+    for (const {vout, rawTransaction} of coins) {
+      const coin = readCoin(rawTransaction, vout, transfer.signer.script);
+
+      if (!coin) {
+        throw new CoinError(
+          'INVALID_PARAMETER',
+          '`coins` has a coin that does not belong to the sender',
+        );
+      }
+      // The same coin twice would count twice.
+      spendable.set(`${coin.txid}:${vout}`, coin);
+    }
+
+    return transfer.sign(transfer.plan([...spendable.values()], feeRate));
   }
 
   /**
@@ -456,6 +492,47 @@ export class BtcClient {
       send: endpoint => callRpc(endpoint, 'sendrawtransaction', [raw]),
       isKnown: async () => (await this.getTransaction(txid)) !== null,
     });
+  }
+
+  /** Checks what `prepareTransfer` and `signTransfer` have in common. */
+  #readTransfer(
+    options: TransferSecret &
+      Pick<BtcTransferOptions, 'to' | 'amount' | 'maxFee'>,
+  ) {
+    const {to, amount, maxFee} = options;
+    const network = this.#network;
+    const privateKey = readPrivateKey(
+      options,
+      passphrase => btc.keys(passphrase).privateKey,
+    );
+    const signer = createSigner(privateKey, network);
+    const recipientScript = addressToScript(to, network);
+
+    if (amount !== 'max') {
+      checkAmount(amount);
+    }
+    checkMaxFee(maxFee);
+
+    return {
+      signer,
+      plan: <T extends Utxo>(utxos: readonly T[], feeRate: number) => {
+        const plan = planTransfer({
+          utxos,
+          amount,
+          feeRate,
+          recipientScript,
+          changeScript: signer.script,
+        });
+        assertFeeLimit(plan.fee, maxFee, 'satoshi');
+
+        return plan;
+      },
+      sign: (plan: TransferPlan<SpendableCoin>): PreparedBtcTransfer => ({
+        ...signTransfer({plan, signer, recipientScript, network}),
+        amount: plan.amount,
+        fee: plan.fee,
+      }),
+    };
   }
 
   #toScript(address: string) {
@@ -481,7 +558,7 @@ export class BtcClient {
   }
 
   /** The coins that an indexer lists and a node confirms. */
-  async #getCoins(address: string) {
+  async #getCoins(address: string, confirmations: number) {
     const script = this.#toScript(address);
     const listed = await this.#askIndexers(await this.getHeight(), endpoint =>
       listCoins(endpoint, address),
@@ -491,30 +568,31 @@ export class BtcClient {
     );
 
     return coins
-      .filter(coin => coin.script === script)
+      .filter(
+        coin => coin.script === script && coin.confirmations >= confirmations,
+      )
       .map(({amount, ...coin}) => ({...coin, value: amount}));
   }
 
-  /** Complete transactions that created the inputs, checked by their ids. */
-  async #getPreviousTransactions(
-    inputs: readonly (Utxo & IndexedCoin)[],
+  /** Adds the transactions that created the coins, checked by their ids. */
+  async #addPreviousTransactions(
+    coins: readonly (Utxo & IndexedCoin)[],
     script: Uint8Array,
-  ) {
+  ): Promise<SpendableCoin[]> {
     return this.#nodes.run(async endpoint => {
       const requests = new Map<string, Promise<string>>();
 
-      return mapInTurn(inputs, async input => {
-        const {txid, blockHash} = input;
+      return mapInTurn(coins, async ({txid, vout, value, blockHash}) => {
         const request =
           requests.get(txid) ?? getRawTransaction(endpoint, txid, blockHash);
         requests.set(txid, request);
-        const previous = parsePreviousTransaction(await request, input, script);
+        const coin = readCoin(await request, vout, script);
 
-        if (!previous) {
+        if (coin?.txid !== txid || coin.value !== value) {
           throw invalidResponse('an unspent coin differs from its transaction');
         }
 
-        return previous;
+        return coin;
       });
     });
   }

@@ -3,10 +3,13 @@
 ```ts
 import {erc20Tokens, eth, EthClient} from 'adamant-api/coins/eth';
 
-const client = new EthClient();
+const client = new EthClient({nodes, indexers});
 const {address} = eth.keys(passphrase);
 const token = erc20Tokens.USDT;
 ```
+
+See [Nodes and Indexers for Coins](./coin-endpoints) for `nodes` and `indexers`.
+Only `getTransfers` for ETH needs an indexer.
 
 Read [Coin Clients](./coin-clients) first: endpoints, errors, and how to send a
 transfer without paying twice.
@@ -46,7 +49,8 @@ await client.getTransaction(hash);
   know the balances of the last 128 blocks.
 - **Token transfers** come from the events of the contract on a node. Without
   `fromBlock` the client searches the last 50,000 blocks, about a week, and sets
-  `truncated`.
+  `truncated`. Pass a recent `fromBlock` for an address with thousands of
+  transfers a day, because nodes need too long for all of them.
 - **ETH transfers** come from an indexer, and a node confirms each one. ETH that a
   contract sent is not in this list, and some exchanges pay out this way. It is in
   the balance, so rely on `getBalance` for incoming ETH.
@@ -97,6 +101,31 @@ not sent is unknown to the nodes: prepare the next one after `broadcast`, or pas
 confirmed.
 :::
 
+## Sign offline
+
+`signTransfer` signs without a node, and `new EthClient()` is enough for it. Get the
+nonce and the fee from a client with nodes:
+
+```ts
+const nonce = await client.getNonce(address);
+const fee = await client.estimateFee({token, from: address, to, amount});
+
+const {txid, raw, maxFee} = new EthClient().signTransfer({
+  passphrase, // or privateKey
+  to,
+  amount,
+  token,
+  nonce,
+  fee,
+});
+```
+
+::: warning
+Only a node can check the balance and whether the token accepts the transfer.
+`estimateFee` with `from` and `to` does the latter. `signTransfer` checks neither,
+and a transfer that fails in a block still costs its fee.
+:::
+
 ## Another chain
 
 ```ts
@@ -106,7 +135,6 @@ const client = new EthClient({
 });
 ```
 
-There are no default endpoints for other chains. The client does not use a node
-with another chain id.
+The client does not use a node with another chain id.
 
 For all options and types, see the [API Reference](/api/coins/eth/).

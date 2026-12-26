@@ -10,9 +10,9 @@ console.log(coinMetadata.ADM.decimals); // 8
 console.log(walletMetadataSource.revision);
 ```
 
-The metadata of BTC and ETH also has the URLs of ADAMANT `nodes` and `indexers`,
-which the [coin clients](./coin-clients) use by default. The ERC-20 tokens are
-available as `erc20Tokens` from `adamant-api/coins/eth`.
+The ERC-20 tokens are available as `erc20Tokens` from `adamant-api/coins/eth`.
+Nodes and indexers are not a part of the metadata, see
+[Nodes and Indexers for Coins](./coin-endpoints).
 
 Metadata is generated from a pinned
 [`adamant-wallets`](https://github.com/Adamant-im/adamant-wallets) revision so

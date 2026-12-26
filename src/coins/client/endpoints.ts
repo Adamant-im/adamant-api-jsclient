@@ -13,6 +13,11 @@ const MAX_COOLDOWN_MS = 60_000;
 /** How long the height of a majority rules out endpoints that are behind it. */
 const REFERENCE_HEIGHT_TTL_MS = 60 * 60_000;
 const RETRY_DELAY_MS = 500;
+/** Providers count requests per second, so a `PatientEndpoint` waits that long. */
+const RATE_LIMIT_WAIT_MS = 1000;
+const MAX_RATE_LIMIT_WAITS = 10;
+/** An endpoint that asks for a longer pause is of no use now. */
+const MAX_RETRY_AFTER_MS = 10_000;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_REASON_LENGTH = 200;
 
@@ -56,6 +61,11 @@ export interface RequestOptions {
   body?: string | object;
   timeout?: number;
 }
+
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const isRateLimit = (error: unknown): error is EndpointError =>
+  error instanceof EndpointError && error.details.status === 429;
 
 const NOT_SENT_CODES = new Set([
   'ENOTFOUND',
@@ -185,6 +195,72 @@ export class Endpoint {
   }
 }
 
+/**
+ * An endpoint that no other one can replace. It waits after HTTP 429 and sends
+ * the same request again, which is safe because the endpoint did not process
+ * it. Free plans allow a few requests per second, fewer than one method of a
+ * client needs. From the first 429 on, requests go one at a time.
+ */
+export class PatientEndpoint extends Endpoint {
+  #queue: Promise<unknown> = Promise.resolve();
+  #queued = 0;
+  #pausedUntil = 0;
+  /** Why the last series of attempts ended. Requests in the queue share it. */
+  #failure?: {error: EndpointError; at: number};
+
+  async request(options: RequestOptions): Promise<EndpointResponse> {
+    if (!this.#queued) {
+      try {
+        return await super.request(options);
+      } catch (error) {
+        this.#pause(error, 1);
+      }
+    }
+
+    const queuedAt = Date.now();
+    const turn = this.#queue.then(() => this.#requestInTurn(options, queuedAt));
+    this.#queued += 1;
+    this.#queue = turn
+      .catch(() => {})
+      .then(() => {
+        this.#queued -= 1;
+      });
+
+    return turn;
+  }
+
+  async #requestInTurn(options: RequestOptions, queuedAt: number) {
+    for (let attempt = 1; ; attempt += 1) {
+      if (this.#failure && this.#failure.at >= queuedAt) {
+        throw this.#failure.error;
+      }
+      await delay(Math.max(this.#pausedUntil - Date.now(), 0));
+
+      try {
+        return await super.request(options);
+      } catch (error) {
+        this.#pause(error, attempt + 1);
+      }
+    }
+  }
+
+  /** Plans the next attempt, or throws the error when there is none. */
+  #pause(error: unknown, attempt: number) {
+    if (!isRateLimit(error)) {
+      throw error;
+    }
+
+    const wait = error.details.retryAfterMs ?? RATE_LIMIT_WAIT_MS;
+    const now = Date.now();
+
+    if (attempt > MAX_RATE_LIMIT_WAITS || wait > MAX_RETRY_AFTER_MS) {
+      this.#failure = {error, at: now};
+      throw error;
+    }
+    this.#pausedUntil = now + wait;
+  }
+}
+
 export interface EndpointPoolOptions extends CoinClientOptions {
   /** What the endpoints are, for errors and logs, such as `BTC node`. */
   label: string;
@@ -198,8 +274,6 @@ export interface EndpointPoolOptions extends CoinClientOptions {
   getHeight: (endpoint: Endpoint, timeout: number) => Promise<number>;
 }
 
-const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 /**
  * Endpoints that serve the same data, in order of preference.
  *
@@ -210,6 +284,8 @@ const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
  */
 export class EndpointPool {
   readonly #endpoints: Endpoint[];
+  /** The same endpoints for when there is no other one left. */
+  readonly #patient: ReadonlyMap<Endpoint, PatientEndpoint>;
   readonly #options: EndpointPoolOptions;
   readonly #logger: Logger;
   readonly #coolingUntil = new Map<Endpoint, number>();
@@ -236,11 +312,13 @@ export class EndpointPool {
 
     this.#options = options;
     this.#logger = new Logger(logLevel, logger);
-    this.#endpoints = [...new Set(urls)].map(url => new Endpoint(url, timeout));
-  }
-
-  get isEmpty() {
-    return !this.#endpoints.length;
+    this.#patient = new Map(
+      [...new Set(urls)].map(url => [
+        new Endpoint(url, timeout),
+        new PatientEndpoint(url, timeout),
+      ]),
+    );
+    this.#endpoints = [...this.#patient.keys()];
   }
 
   /**
@@ -252,14 +330,19 @@ export class EndpointPool {
       const failures: EndpointFailure[] = [];
       let mayRecover = false;
 
-      for (const endpoint of await this.#usable()) {
-        const result = await this.#attempt(endpoint, operation);
+      const endpoints = await this.#usable();
+
+      for (const endpoint of endpoints) {
+        const isLast = endpoint === endpoints[endpoints.length - 1];
+        const result = await this.#attempt(endpoint, operation, isLast);
 
         if (!(result instanceof EndpointError)) {
           return result;
         }
 
-        mayRecover ||= result.kind !== 'refused';
+        // The last endpoint has waited for its limit already.
+        mayRecover ||=
+          result.kind !== 'refused' && !(isLast && isRateLimit(result));
         failures.push({host: endpoint.host, reason: result.message});
       }
 
@@ -283,8 +366,11 @@ export class EndpointPool {
     const failures: EndpointFailure[] = [];
     let answered = false;
 
-    for (const endpoint of await this.#usable()) {
-      const result = await this.#attempt(endpoint, operation);
+    const endpoints = await this.#usable();
+
+    for (const endpoint of endpoints) {
+      const isLast = endpoint === endpoints[endpoints.length - 1];
+      const result = await this.#attempt(endpoint, operation, isLast);
 
       if (result instanceof EndpointError) {
         failures.push({host: endpoint.host, reason: result.message});
@@ -316,7 +402,7 @@ export class EndpointPool {
     try {
       endpoints = await this.#usable();
     } catch (error) {
-      if (error instanceof CoinError) {
+      if (error instanceof CoinError && error.code === 'UNAVAILABLE') {
         return {
           accepted: false,
           failures: error.failures.map(failure => ({
@@ -329,7 +415,8 @@ export class EndpointPool {
     }
 
     for (const endpoint of endpoints) {
-      const result = await this.#attempt(endpoint, operation);
+      const isLast = endpoint === endpoints[endpoints.length - 1];
+      const result = await this.#attempt(endpoint, operation, isLast);
 
       if (!(result instanceof EndpointError)) {
         return {accepted: true, failures};
@@ -348,9 +435,10 @@ export class EndpointPool {
   async #attempt<T>(
     endpoint: Endpoint,
     operation: (endpoint: Endpoint) => Promise<T>,
+    isLast: boolean,
   ): Promise<T | EndpointError> {
     try {
-      return await operation(endpoint);
+      return await operation(this.#withPatience(endpoint, isLast));
     } catch (error) {
       if (!(error instanceof EndpointError)) {
         throw error;
@@ -372,10 +460,17 @@ export class EndpointPool {
     }
   }
 
+  #withPatience(endpoint: Endpoint, isLast: boolean) {
+    return isLast ? (this.#patient.get(endpoint) as Endpoint) : endpoint;
+  }
+
   /** In-sync endpoints, the ones that failed a moment ago last. */
   async #usable(): Promise<Endpoint[]> {
-    if (this.isEmpty) {
-      throw this.#unavailable([]);
+    if (!this.#endpoints.length) {
+      throw new CoinError(
+        'NOT_CONFIGURED',
+        `No ${this.#options.label} is configured`,
+      );
     }
 
     if (!this.#inSync.length || Date.now() - this.#checkedAt > HEALTH_TTL_MS) {
@@ -417,7 +512,11 @@ export class EndpointPool {
     await Promise.all(
       this.#endpoints.map(async endpoint => {
         try {
-          heights.set(endpoint, await getHeight(endpoint, checkTimeout));
+          const isOnly = this.#endpoints.length === 1;
+          heights.set(
+            endpoint,
+            await getHeight(this.#withPatience(endpoint, isOnly), checkTimeout),
+          );
         } catch (error) {
           if (!(error instanceof EndpointError)) {
             throw error;
@@ -469,15 +568,11 @@ export class EndpointPool {
   }
 
   #unavailable(failures: readonly EndpointFailure[]) {
-    const {label} = this.#options;
+    const reasons = failures.map(({host, reason}) => `${host}: ${reason}`);
 
     return new CoinError(
       'UNAVAILABLE',
-      this.isEmpty
-        ? `No ${label} is configured`
-        : `No ${label} gave a usable answer: ${failures
-            .map(({host, reason}) => `${host}: ${reason}`)
-            .join('; ')}`,
+      `No ${this.#options.label} gave a usable answer: ${reasons.join('; ')}`,
       failures,
     );
   }

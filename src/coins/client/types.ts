@@ -2,7 +2,11 @@ import type {CustomLogger, LogLevelInput} from '../../helpers/logger';
 
 /** Options that the Bitcoin and the Ethereum client share. */
 export interface CoinClientOptions {
-  /** Time limit of a single request in milliseconds. Default: `10000`. */
+  /**
+   * Time limit of a single request in milliseconds. Default: `10000`. When the
+   * last usable endpoint answers with HTTP 429, the client waits up to 10 seconds
+   * more before it sends the request again.
+   */
   timeout?: number;
   /** Receives log lines. Default: `console`. */
   logger?: CustomLogger;

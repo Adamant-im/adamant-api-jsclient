@@ -45,8 +45,8 @@ describe('package module boundaries', () => {
   });
 
   test.each([
-    ['btc', 'BtcClient,CoinError,btc,btcEndpoints'],
-    ['eth', 'CoinError,EthClient,erc20Tokens,eth,ethEndpoints'],
+    ['btc', 'BtcClient,CoinError,btc'],
+    ['eth', 'CoinError,EthClient,erc20Tokens,eth'],
     ['dash', 'dash'],
     ['doge', 'doge'],
   ])(

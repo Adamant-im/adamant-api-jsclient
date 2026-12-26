@@ -30,8 +30,6 @@ const fields = [
   'defaultOrdinalLevel',
 ];
 
-/** Coins with a client, and the service that is the indexer of the coin. */
-const indexerServices = {BTC: 'btcIndexer', ETH: 'ethIndexer'};
 /** Directories in `assets/blockchains/ethereum`. Compare them when the revision changes. */
 const tokenDirectories = [
   'bnb',
@@ -77,31 +75,17 @@ const fetchAsset = async (path) => {
   return response.json();
 };
 
-const toUrls = (group, label) => {
-  const urls = group?.list?.map(({url}) => url) ?? [];
-
-  if (!urls.length || !urls.every((url) => new URL(url).protocol === 'https:')) {
-    throw new Error(`Expected HTTPS endpoints for ${label}`);
-  }
-
-  return urls;
-};
-
 const metadata = Object.fromEntries(
   await Promise.all(
     Object.entries(coins).map(async ([symbol, directory]) => {
       const upstream = await fetchAsset(`assets/general/${directory}/info.json`);
-      const picked = Object.fromEntries(
-        fields.filter((field) => upstream[field] !== undefined).map((field) => [field, upstream[field]])
-      );
-      const service = indexerServices[symbol];
 
-      if (service) {
-        picked.nodes = toUrls(upstream.nodes, `${symbol} nodes`);
-        picked.indexers = toUrls(upstream.services?.[service], `${symbol} indexers`);
-      }
-
-      return [symbol, picked];
+      return [
+        symbol,
+        Object.fromEntries(
+          fields.filter((field) => upstream[field] !== undefined).map((field) => [field, upstream[field]])
+        ),
+      ];
     })
   )
 );

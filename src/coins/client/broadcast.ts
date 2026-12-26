@@ -65,9 +65,9 @@ export const broadcastTo = async ({
     isRefused = false;
   }
 
-  const reasons =
-    failures.map(({host, reason}) => `${host}: ${reason}`).join('; ') ||
-    'no endpoint is configured';
+  const reasons = failures
+    .map(({host, reason}) => `${host}: ${reason}`)
+    .join('; ');
 
   throw new CoinError(
     isRefused ? 'REJECTED' : 'UNAVAILABLE',

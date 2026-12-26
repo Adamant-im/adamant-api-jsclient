@@ -1,16 +1,18 @@
 /**
  * Bitcoin: deterministic P2PKH key and address derivation from an ADAMANT
  * passphrase, address validation, and a client for balances, transfers, fee
- * rates, signing and broadcasting.
+ * rates, signing, offline as well, and broadcasting.
  *
  * @module
  */
 
 export {btc} from './btcWallet';
-export {BtcClient, btcEndpoints} from './client/btcClient';
+export {BtcClient} from './client/btcClient';
 export type {
   BtcClientOptions,
+  BtcCoin,
   BtcNetwork,
+  BtcSignOptions,
   BtcTransaction,
   BtcTransactionPart,
   BtcTransferOptions,

@@ -1,10 +1,6 @@
-import {
-  btc,
-  BtcClient,
-  btcEndpoints,
-  CoinError,
-  type BtcClientOptions,
-} from '../../btc';
+import axios from 'axios';
+
+import {btc, BtcClient, CoinError, type BtcClientOptions} from '../../btc';
 import {CoinError as EthCoinError} from '../../eth';
 import {
   createTestLogger,
@@ -125,19 +121,32 @@ const createClient = async ({
 const expectAllToReject = (calls: Promise<unknown>[], error: object) =>
   Promise.all(calls.map(call => expect(call).rejects.toMatchObject(error)));
 
-afterEach(stopServers);
-
-test('the default endpoints start with the ones of adamant-wallets', () => {
-  expect(btcEndpoints.nodes.slice(0, 2)).toEqual(btc.metadata.nodes);
-  expect(btcEndpoints.indexers.slice(0, 2)).toEqual(btc.metadata.indexers);
-  expect(btcEndpoints.nodes.length).toBeGreaterThan(2);
-  expect(btcEndpoints.indexers.length).toBeGreaterThan(2);
+afterEach(async () => {
+  jest.restoreAllMocks();
+  await stopServers();
 });
 
-test('a test network has no default endpoints', async () => {
-  const client = new BtcClient({network: 'regtest'});
+test('the library has no endpoints of its own', async () => {
+  const request = jest.spyOn(axios, 'request');
+  const client = new BtcClient();
 
-  await expect(client.getHeight()).rejects.toThrow('No BTC node is configured');
+  await expectAllToReject(
+    [
+      client.getHeight(),
+      client.getFeeRate(),
+      client.getBalance(address),
+      client.getCoins(address),
+      client.getTransfers(address),
+      client.getTransaction(previous.txid),
+      client.prepareTransfer({privateKey, to: address, amount: 1000n}),
+      client.broadcast(transfers.max.raw),
+    ],
+    {code: 'NOT_CONFIGURED', message: 'No BTC node is configured'},
+  );
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('an unknown network is refused', () => {
   expect(() => new BtcClient({network: 'main' as never})).toThrow(
     'Unknown Bitcoin network',
   );
@@ -176,7 +185,7 @@ describe('nodes come first', () => {
         client.getBalance(address),
         client.broadcast(transfers.max.raw),
       ],
-      {code: 'UNAVAILABLE'},
+      {code: 'NOT_CONFIGURED'},
     );
     expect(requests.filter(({method}) => method === 'POST')).toEqual([]);
   });
@@ -790,6 +799,131 @@ describe('prepareTransfer', () => {
 
       expect(error).toMatchObject({code: 'INVALID_PARAMETER'});
       expect(`${error.stack}${JSON.stringify(error)}`).not.toContain(secret);
+    }
+  });
+});
+
+describe('getCoins', () => {
+  test('returns the coins with the transactions that created them', async () => {
+    const requests: TestRequest[] = [];
+    const client = await createClient({requests});
+    const common = {
+      txid: previous.txid,
+      confirmations: 6,
+      rawTransaction: previous.raw,
+    };
+
+    // The coin that is still pending is not in the list.
+    expect(await client.getCoins(address)).toEqual([
+      {...common, vout: 0, amount: 100_000n},
+      {...common, vout: 1, amount: 50_000n},
+    ]);
+    expect(await client.getCoins(address, {confirmations: 7})).toEqual([]);
+    expect(requests.map(({path}) => path)).not.toContain(
+      `/tx/${previous.txid}/hex`,
+    );
+  });
+
+  test('refuses wrong parameters', async () => {
+    const client = await createClient();
+
+    await expectAllToReject(
+      [client.getCoins('x'), client.getCoins(address, {confirmations: -1})],
+      {code: 'INVALID_PARAMETER'},
+    );
+  });
+});
+
+describe('signTransfer', () => {
+  const coins = [0, 1, 2].map(vout => ({vout, rawTransaction: previous.raw}));
+  const {to, raw, txid, fee} = transfers.p2wpkh;
+  const common = {privateKey, to, feeRate: 2, coins};
+
+  test('signs what an independent library signs, without any request', () => {
+    const request = jest.spyOn(axios, 'request');
+    const client = new BtcClient();
+
+    expect(client.signTransfer({...common, amount: 40_000n})).toEqual({
+      raw,
+      txid,
+      amount: 40_000n,
+      fee: BigInt(fee),
+    });
+    expect(
+      client.signTransfer({...common, to: transfers.max.to, amount: 'max'}),
+    ).toMatchObject({raw: transfers.max.raw, txid: transfers.max.txid});
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test('signs the same as `prepareTransfer` with the coins of a client', async () => {
+    const client = await createClient();
+    const transfer = {privateKey, to, amount: 120_000n};
+
+    expect(
+      new BtcClient().signTransfer({
+        ...transfer,
+        coins: await client.getCoins(address),
+        feeRate: await client.getFeeRate(),
+      }),
+    ).toEqual(await client.prepareTransfer(transfer));
+  });
+
+  test('derives the key from a passphrase', () => {
+    const passphrase = 'fixture passphrase, not a wallet';
+
+    expect(() =>
+      new BtcClient().signTransfer({
+        passphrase,
+        to,
+        amount: 1000n,
+        feeRate: 2,
+        coins,
+      }),
+    ).toThrow('a coin that does not belong to the sender');
+  });
+
+  test('a coin counts once, even when it is in the list twice', () => {
+    expect(() =>
+      new BtcClient().signTransfer({
+        ...common,
+        coins: [coins[0], coins[0]],
+        amount: 120_000n,
+      }),
+    ).toThrow(expect.objectContaining({code: 'INSUFFICIENT_FUNDS'}));
+  });
+
+  test('refuses a fee above `maxFee`', () => {
+    const transfer = {...common, amount: 40_000n};
+    const client = new BtcClient();
+
+    expect(() => client.signTransfer({...transfer, maxFee: 445n})).toThrow(
+      'The fee of 446 satoshi is above the limit of 445 satoshi',
+    );
+    expect(client.signTransfer({...transfer, maxFee: 446n})).toMatchObject({
+      txid,
+    });
+  });
+
+  test('refuses wrong parameters', () => {
+    const valid = {...common, amount: 1000n};
+
+    for (const options of [
+      {...valid, feeRate: undefined},
+      {...valid, feeRate: 1e6},
+      {...valid, coins: undefined},
+      {...valid, coins: [{vout: 9, rawTransaction: previous.raw}]},
+      {...valid, coins: [{vout: 0, rawTransaction: 'x'}]},
+      {...valid, amount: 0n},
+      {...valid, to: 'x'},
+      // An address of the main network.
+      {...valid, network: 'regtest'},
+    ]) {
+      const {network, ...transfer} = {network: 'mainnet', ...options};
+      const client = new BtcClient({network: network as never});
+
+      expect(() => client.signTransfer(transfer as never)).toThrow(
+        expect.objectContaining({code: 'INVALID_PARAMETER'}),
+      );
     }
   });
 });

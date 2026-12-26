@@ -214,6 +214,41 @@ createVoteTransaction({
 });
 ```
 
+## Sign offline, broadcast later
+
+The builders need no node. This signs an encrypted message offline:
+
+```ts
+import {
+  createChatTransaction,
+  createKeypairFromPassphrase,
+  encodeMessage,
+  MessageType,
+} from 'adamant-api';
+
+const keyPair = createKeypairFromPassphrase('apple banana...');
+
+const transaction = createChatTransaction({
+  ...encodeMessage('Hello, world!', keyPair, recipientPublicKey),
+  keyPair,
+  recipientId: 'U123...',
+  message_type: MessageType.Chat,
+});
+```
+
+`recipientPublicKey` is the public key of the recipient. Check that it belongs to
+the address with `createAddressFromPublicKey(recipientPublicKey)`, or get it from
+`api.getPublicKey(address)`, which checks that.
+
+Broadcast the result at any time, from any machine:
+
+```ts
+await api.post('transactions/process', {transaction});
+```
+
+[Coin clients](./coin-clients#sign-offline) sign BTC, ETH, and ERC-20 transfers
+offline as well.
+
 ## Millisecond-precision timestamps
 
 ADAMANT Node `v0.10.0` adds an optional millisecond-precision `timestampMs`

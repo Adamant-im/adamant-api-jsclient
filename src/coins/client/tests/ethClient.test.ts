@@ -1,4 +1,6 @@
-import {eth, EthClient, ethEndpoints, erc20Tokens} from '../../eth';
+import axios from 'axios';
+
+import {eth, EthClient, erc20Tokens} from '../../eth';
 import {TRANSFER_TOPIC} from '../ethTransaction';
 import {
   createTestLogger,
@@ -81,12 +83,33 @@ const refuse = (code: number, message: string, data?: string) => (): never => {
 const expectAllToReject = (calls: Promise<unknown>[], error: object) =>
   Promise.all(calls.map(call => expect(call).rejects.toMatchObject(error)));
 
-afterEach(stopServers);
+afterEach(async () => {
+  jest.restoreAllMocks();
+  await stopServers();
+});
 
-test('the default endpoints start with the ones of adamant-wallets', () => {
-  expect(ethEndpoints.nodes.slice(0, 2)).toEqual(eth.metadata.nodes);
-  expect(ethEndpoints.nodes.length).toBeGreaterThan(2);
-  expect(ethEndpoints.indexers).toEqual(eth.metadata.indexers);
+test('the library has no endpoints of its own', async () => {
+  const request = jest.spyOn(axios, 'request');
+  const client = new EthClient();
+
+  await expectAllToReject(
+    [
+      client.getHeight(),
+      client.getNonce(owner),
+      client.getBalance(owner),
+      client.getTransfers(owner, {token}),
+      client.getTransaction(transfers.eth.txid),
+      client.estimateFee(),
+      client.prepareTransfer({privateKey, to: other, amount: 1n}),
+      client.broadcast(transfers.eth.raw),
+    ],
+    {code: 'NOT_CONFIGURED', message: 'No ETH node is configured'},
+  );
+  await expect(client.getTransfers(owner)).rejects.toMatchObject({
+    code: 'NOT_CONFIGURED',
+    message: 'No ETH indexer is configured',
+  });
+  expect(request).not.toHaveBeenCalled();
 });
 
 test('the bundled tokens have their contract and decimals', () => {
@@ -113,10 +136,7 @@ describe('the chain', () => {
     );
   });
 
-  test('another chain has no default endpoints', async () => {
-    await expect(new EthClient({chainId: 5}).getHeight()).rejects.toThrow(
-      'No ETH node is configured',
-    );
+  test('a wrong chain id is refused', () => {
     expect(() => new EthClient({chainId: 0})).toThrow('`chainId`');
   });
 
@@ -461,7 +481,7 @@ describe('getTransfers of ETH', () => {
     expect(requests.every(({method}) => method === 'GET')).toBe(true);
   });
 
-  test('`limit` and `fromBlock` reach the indexer', async () => {
+  test('`limit` cuts the list, `fromBlock` reaches the indexer', async () => {
     const {client, requests} = await createHistory(
       [1, 2, 3, 4, 5].map(index => ({index, from: other, to: owner})),
     );
@@ -470,6 +490,12 @@ describe('getTransfers of ETH', () => {
     expect(list).toHaveLength(3);
     expect(list.truncated).toBe(true);
     expect(requests[requests.length - 1].query.get('block')).toBe('gte.1');
+    // The indexer runs into a timeout when it is asked for a few rows.
+    expect(
+      requests
+        .filter(({path}) => path === '/ethtxs')
+        .every(({query}) => query.get('limit') === '1000'),
+    ).toBe(true);
   });
 
   test('an indexer that is behind the nodes is an error', async () => {
@@ -659,6 +685,116 @@ describe('estimateFee', () => {
     });
 
     await expect(client.estimateFee()).rejects.toThrow('gas price');
+  });
+});
+
+test('getNonce counts pending transactions', async () => {
+  const client = await createClient({
+    node: {
+      eth_getTransactionCount: (address, block) =>
+        address === owner && block === 'pending' ? '0xc8' : '0x0',
+    },
+  });
+
+  expect(await client.getNonce(vectors.eth.address)).toBe(200);
+  await expect(client.getNonce('0x1')).rejects.toMatchObject({
+    code: 'INVALID_PARAMETER',
+  });
+});
+
+describe('signTransfer', () => {
+  const fee = {
+    gasLimit: 78_000n,
+    maxFeePerGas: 30_000_000_000n,
+    maxPriorityFeePerGas: 0n,
+  };
+  const common = {privateKey, to: other, fee, nonce: 200};
+
+  test('signs what an independent library signs, without any request', () => {
+    const request = jest.spyOn(axios, 'request');
+    const ethFee = {
+      gasLimit: 21_000n,
+      maxFeePerGas: 2_010_000_000n,
+      maxPriorityFeePerGas: 10_000_000n,
+    };
+
+    expect(
+      new EthClient().signTransfer({
+        ...common,
+        amount: ETH,
+        nonce: 0,
+        fee: ethFee,
+      }),
+    ).toEqual({
+      ...transfers.eth,
+      nonce: 0,
+      amount: ETH,
+      maxFee: 21_000n * 2_010_000_000n,
+    });
+    expect(
+      new EthClient().signTransfer({...common, token, amount: 1_234_567n}),
+    ).toMatchObject({...transfers.token, nonce: 200, amount: 1_234_567n});
+    expect(
+      new EthClient({chainId: 31337}).signTransfer({
+        ...common,
+        amount: 127n,
+        nonce: 2 ** 33,
+        fee: {
+          gasLimit: 21_000n,
+          maxFeePerGas: 1n,
+          maxPriorityFeePerGas: 1n,
+        },
+      }),
+    ).toMatchObject(transfers.testChain);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  test('signs the same as `prepareTransfer` with the data of a client', async () => {
+    const client = await createClient();
+    const transfer = {privateKey, to: other, amount: ETH / 2n};
+
+    expect(
+      new EthClient().signTransfer({
+        ...transfer,
+        nonce: await client.getNonce(owner),
+        fee: await client.estimateFee({from: owner, ...transfer}),
+      }),
+    ).toEqual(await client.prepareTransfer(transfer));
+  });
+
+  test('refuses a fee above `maxFee`', () => {
+    const transfer = {...common, amount: 1n};
+    const maxFee = 78_000n * 30_000_000_000n;
+    const client = new EthClient();
+
+    expect(() =>
+      client.signTransfer({...transfer, maxFee: maxFee - 1n}),
+    ).toThrow(expect.objectContaining({code: 'FEE_LIMIT_EXCEEDED'}));
+    expect(client.signTransfer({...transfer, maxFee})).toMatchObject({maxFee});
+  });
+
+  test('refuses wrong parameters', () => {
+    const valid = {...common, amount: 1n};
+
+    for (const options of [
+      {...valid, amount: 0n},
+      // Only a node knows the balance.
+      {...valid, amount: 'max'},
+      {...valid, nonce: undefined},
+      {...valid, nonce: -1},
+      {...valid, fee: undefined},
+      {...valid, fee: {...fee, gasLimit: undefined}},
+      {...valid, fee: {...fee, maxFeePerGas: undefined}},
+      {...valid, fee: {...fee, maxPriorityFeePerGas: undefined}},
+      {...valid, fee: {...fee, maxPriorityFeePerGas: 30_000_000_001n}},
+      {...valid, to: '0x1'},
+      {...valid, to: token.contract, token},
+      {...valid, privateKey: undefined},
+    ]) {
+      expect(() => new EthClient().signTransfer(options as never)).toThrow(
+        expect.objectContaining({code: 'INVALID_PARAMETER'}),
+      );
+    }
   });
 });
 

@@ -18,6 +18,20 @@ export const checkAmount = (amount: bigint) => {
   }
 };
 
+/** Refuses a fee above the limit of the caller. */
+export const assertFeeLimit = (
+  fee: bigint,
+  maxFee: bigint | undefined,
+  unit: string,
+) => {
+  if (maxFee !== undefined && fee > maxFee) {
+    throw new CoinError(
+      'FEE_LIMIT_EXCEEDED',
+      `The fee of ${fee} ${unit} is above the limit of ${maxFee} ${unit}`,
+    );
+  }
+};
+
 export const checkMaxFee = (maxFee: bigint | undefined) => {
   if (maxFee !== undefined && (typeof maxFee !== 'bigint' || maxFee < 0n)) {
     throw invalid('`maxFee` has to be a bigint');

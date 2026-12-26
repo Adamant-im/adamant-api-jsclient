@@ -103,7 +103,7 @@ const valid = btc.isValidAddress(wallet.address ?? '');
 ```ts
 import {erc20Tokens, eth, EthClient} from 'adamant-api/coins/eth';
 
-const client = new EthClient();
+const client = new EthClient({nodes: ['https://ethnode3.adamant.im']});
 const token = erc20Tokens.USDT;
 const {address} = eth.keys(passphrase);
 const balance = await client.getBalance(address, {token});
@@ -118,7 +118,7 @@ const {txid, raw} = await client.prepareTransfer({
 await client.broadcast(raw);
 ```
 
-The clients ask blockchain nodes first and use indexers only for what a node can't answer, such as the list of transactions of an address. See the guides for the [Bitcoin client](https://js.docs.adamant.im/guide/bitcoin-client) and the [Ethereum client](https://js.docs.adamant.im/guide/ethereum-client).
+You choose the nodes and indexers, see the [suggested ones](https://js.docs.adamant.im/guide/coin-endpoints). The clients ask blockchain nodes first and use indexers only for what a node can't answer, such as the list of transactions of an address. `signTransfer` signs offline, without any node. See the guides for the [Bitcoin client](https://js.docs.adamant.im/guide/bitcoin-client) and the [Ethereum client](https://js.docs.adamant.im/guide/ethereum-client).
 
 DASH and DOGE have key and address derivation and address validation only.
 
