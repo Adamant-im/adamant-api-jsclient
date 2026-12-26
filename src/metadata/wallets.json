@@ -1,7 +1,7 @@
 {
   "source": {
     "repository": "Adamant-im/adamant-wallets",
-    "revision": "54a820b6dc5e0ec77c3a6fbac91d2f7809a2f5b7"
+    "revision": "31697402370fffba9a8c6f40fa18f75303eafa32"
   },
   "coins": {
     "ADM": {
@@ -35,7 +35,15 @@
       "status": "active",
       "createCoin": true,
       "defaultVisibility": true,
-      "defaultOrdinalLevel": 10
+      "defaultOrdinalLevel": 10,
+      "nodes": [
+        "https://btcnode3.adamant.im/bitcoind",
+        "https://btcnode3.bbry.org/bitcoind"
+      ],
+      "indexers": [
+        "https://btcnode3.adamant.im",
+        "https://btcnode3.bbry.org"
+      ]
     },
     "ETH": {
       "name": "Ethereum",
@@ -51,7 +59,15 @@
       "status": "active",
       "createCoin": true,
       "defaultVisibility": true,
-      "defaultOrdinalLevel": 20
+      "defaultOrdinalLevel": 20,
+      "nodes": [
+        "https://ethnode3.adamant.im",
+        "https://ethnode2.bbry.org"
+      ],
+      "indexers": [
+        "https://ethnode3.adamant.im",
+        "https://ethnode2.bbry.org"
+      ]
     },
     "DASH": {
       "name": "Dash",
@@ -75,7 +91,7 @@
       "explorer": "https://dogechain.info",
       "explorerTx": "https://dogechain.info/tx/${ID}",
       "explorerAddress": "https://dogechain.info/address/${ID}",
-      "regexAddress": "^[A|D|9][A-Z0-9]([0-9a-zA-Z]{9,})$",
+      "regexAddress": "^[AD9][A-Z0-9]([0-9a-zA-Z]{9,})$",
       "symbol": "DOGE",
       "type": "coin",
       "decimals": 8,

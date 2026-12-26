@@ -21,10 +21,17 @@ import {
 } from 'adamant-api';
 import {AdamantApi as ExplicitAdamantApi} from 'adamant-api/adm';
 import {AdamantApi as ApiEntryAdamantApi} from 'adamant-api/api';
-import {btc} from 'adamant-api/coins/btc';
+import {btc, BtcClient, type BtcClientOptions} from 'adamant-api/coins/btc';
 import {dash} from 'adamant-api/coins/dash';
 import {doge} from 'adamant-api/coins/doge';
-import {eth} from 'adamant-api/coins/eth';
+import {
+  CoinError,
+  erc20Tokens,
+  eth,
+  EthClient,
+  type PreparedEthTransfer,
+  type TransferList,
+} from 'adamant-api/coins/eth';
 import {coinMetadata} from 'adamant-api/metadata';
 import {getTransactionId} from 'adamant-api/transactions';
 
@@ -104,5 +111,19 @@ assert.equal(typeof btc.keys, 'function');
 assert.equal(typeof dash.isValidAddress, 'function');
 assert.equal(typeof doge.isValidAddress, 'function');
 assert.equal(typeof eth.keys, 'function');
+assert.equal(erc20Tokens.USDT.decimals, 6);
+
+const btcOptions: BtcClientOptions = {network: 'regtest', nodes: []};
+const listTransfers = (client: EthClient): Promise<TransferList> =>
+  client.getTransfers('0x0000000000000000000000000000000000000001');
+const broadcast = (client: EthClient, {raw}: PreparedEthTransfer) =>
+  client.broadcast(raw);
+assert.equal(typeof listTransfers, 'function');
+assert.equal(typeof broadcast, 'function');
+await assert.rejects(
+  new BtcClient(btcOptions).getHeight(),
+  (error: unknown) =>
+    error instanceof CoinError && error.code === 'UNAVAILABLE',
+);
 
 console.log('ESM package imports and runtime checks passed.');

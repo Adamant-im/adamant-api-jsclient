@@ -17,6 +17,7 @@
 - Transaction construction, hashing, signing, and ID calculation
 - WebSocket subscriptions for incoming transactions, new blocks, and account balance changes
 - Optional BTC, ETH, DASH, and DOGE wallet derivation and address validation
+- Optional BTC and ETH clients, ERC-20 tokens included: balances, transfers, fees, signing, and broadcasting with failover
 - Pinned, reproducible OpenAPI schema types from [`Adamant-im/adamant`](https://github.com/Adamant-im/adamant/tree/dev/openapi)
 - Pinned, reproducible coin metadata from [`adamant-wallets`](https://github.com/Adamant-im/adamant-wallets)
 
@@ -81,8 +82,8 @@ Use the narrowest entry point that fits the task:
 | `adamant-api/api`          | ADM HTTP client and generated API DTOs                  |
 | `adamant-api/transactions` | ADM transaction construction, hashing, signing, and IDs |
 | `adamant-api/metadata`     | Bundled ADM and coin metadata                           |
-| `adamant-api/coins/btc`    | Bitcoin wallet helper                                   |
-| `adamant-api/coins/eth`    | Ethereum wallet helper                                  |
+| `adamant-api/coins/btc`    | Bitcoin wallet helper and client                        |
+| `adamant-api/coins/eth`    | Ethereum and ERC-20 wallet helper and client            |
 | `adamant-api/coins/dash`   | Dash wallet helper                                      |
 | `adamant-api/coins/doge`   | Dogecoin wallet helper                                  |
 
@@ -95,7 +96,31 @@ const wallet = btc.keys('your twelve-word ADM passphrase');
 const valid = btc.isValidAddress(wallet.address ?? '');
 ```
 
-The external coin scope is intentionally limited to metadata, deterministic key/address derivation, and address validation. Balance lookup, history, fees, external-chain signing, and broadcasting are not part of this SDK surface.
+## Bitcoin and Ethereum clients
+
+`BtcClient` and `EthClient` read balances and transfers, and sign and send transfers. Amounts are `bigint` in the smallest unit.
+
+```ts
+import {erc20Tokens, eth, EthClient} from 'adamant-api/coins/eth';
+
+const client = new EthClient();
+const token = erc20Tokens.USDT;
+const {address} = eth.keys(passphrase);
+const balance = await client.getBalance(address, {token});
+
+// Signs, but does not send. Save `txid` and `raw`, then broadcast.
+const {txid, raw} = await client.prepareTransfer({
+  passphrase,
+  to,
+  amount: 5_000_000n, // 5 USDT, or 'max'
+  token,
+});
+await client.broadcast(raw);
+```
+
+The clients ask blockchain nodes first and use indexers only for what a node can't answer, such as the list of transactions of an address. See the guides for the [Bitcoin client](https://js.docs.adamant.im/guide/bitcoin-client) and the [Ethereum client](https://js.docs.adamant.im/guide/ethereum-client).
+
+DASH and DOGE have key and address derivation and address validation only.
 
 ## Wallet metadata
 
